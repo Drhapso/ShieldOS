@@ -25,23 +25,28 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-// Warm Monochrome + Muted Pastel Tokens (minimalist-ui)
-const BG_CANVAS: Color32 = Color32::from_rgb(247, 246, 243); // #F7F6F3
-const BG_CARD: Color32 = Color32::WHITE; // #FFFFFF
-const BG_SUBTLE: Color32 = Color32::from_rgb(249, 249, 248); // #F9F9F8
-const BORDER_LIGHT: Color32 = Color32::from_rgb(234, 234, 234); // #EAEAEA
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(17, 17, 17); // #111111
-const TEXT_BODY: Color32 = Color32::from_rgb(47, 52, 55); // #2F3437
-const TEXT_MUTED: Color32 = Color32::from_rgb(120, 119, 116); // #787774
+// Dark Crimson & Amber Tactical HUD Palette (original ShieldOS 3D relief theme)
+const BG_CANVAS: Color32 = Color32::from_rgb(15, 13, 13); // #0F0D0D Deep Carbon Base
+const BG_CARD: Color32 = Color32::from_rgb(27, 21, 20); // #1B1514 Raised 3D Card Surface
+const BG_SUBTLE: Color32 = Color32::from_rgb(38, 26, 24); // #261A18 Interactive Row Surface
+const BORDER_LIGHT: Color32 = Color32::from_rgb(112, 34, 26); // #70221A Crisp Crimson Wireframe
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(255, 244, 238); // #FFF4EE High-Contrast Ivory
+const TEXT_BODY: Color32 = Color32::from_rgb(232, 210, 200); // #E8D2C8 Warm Ivory Body Text
+const TEXT_MUTED: Color32 = Color32::from_rgb(232, 126, 76); // #E87E4C Warm Technical Orange
 
-const PASTEL_GREEN_BG: Color32 = Color32::from_rgb(237, 243, 236); // #EDF3EC
-const PASTEL_GREEN_FG: Color32 = Color32::from_rgb(52, 101, 56); // #346538
-const PASTEL_YELLOW_BG: Color32 = Color32::from_rgb(251, 243, 219); // #FBF3DB
-const PASTEL_YELLOW_FG: Color32 = Color32::from_rgb(149, 100, 0); // #956400
-const PASTEL_RED_BG: Color32 = Color32::from_rgb(253, 235, 236); // #FDEBEC
-const PASTEL_RED_FG: Color32 = Color32::from_rgb(159, 47, 45); // #9F2F2D
-const PASTEL_BLUE_BG: Color32 = Color32::from_rgb(225, 243, 254); // #E1F3FE
-const PASTEL_BLUE_FG: Color32 = Color32::from_rgb(31, 108, 159); // #1F6C9F
+const ACCENT_CRIMSON: Color32 = Color32::from_rgb(220, 38, 28); // #DC261C Primary Crimson Accent
+const ACCENT_EMBER: Color32 = Color32::from_rgb(255, 128, 46); // #FF802E Interactive Hover Ember
+const ACCENT_AMBER: Color32 = Color32::from_rgb(255, 184, 28); // #FFB81C Caution Amber Accent
+const ACCENT_EMERALD: Color32 = Color32::from_rgb(46, 232, 92); // #2EE85C Verified Emerald
+
+const PASTEL_GREEN_BG: Color32 = Color32::from_rgb(16, 44, 24); // #102C18 Clean Pill Fill
+const PASTEL_GREEN_FG: Color32 = ACCENT_EMERALD;
+const PASTEL_YELLOW_BG: Color32 = Color32::from_rgb(54, 36, 8); // #362408 Caution Pill Fill
+const PASTEL_YELLOW_FG: Color32 = ACCENT_AMBER;
+const PASTEL_RED_BG: Color32 = Color32::from_rgb(66, 14, 14); // #420E0E Critical Alert Fill
+const PASTEL_RED_FG: Color32 = Color32::from_rgb(255, 78, 66); // #FF4E42 Critical Alert Text
+const PASTEL_BLUE_BG: Color32 = Color32::from_rgb(48, 24, 14); // #30180E Telemetry Tag Fill
+const PASTEL_BLUE_FG: Color32 = ACCENT_EMBER;
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
@@ -91,7 +96,7 @@ struct ShieldApp {
     cache_entries: u64,
     pending_purge_id: Option<String>,
 
-    // EVA-style bottom-right processing notice popup
+    // Minimalist bottom-right floating status notice card
     popup_visible: bool,
     popup_loading: bool,
     popup_verdict: Option<Verdict>,
@@ -676,63 +681,139 @@ impl eframe::App for ShieldApp {
 
         let mem = sample_process_memory();
 
+        let has_active_threats = self
+            .last_summary
+            .as_ref()
+            .is_some_and(|s| s.malicious_count > 0 || s.suspicious_count > 0)
+            || !self.last_runtime_alerts.is_empty();
+
         egui::Panel::top("header")
             .frame(
                 Frame::new()
                     .fill(BG_CARD)
-                    .inner_margin(Margin::symmetric(24, 14))
+                    .inner_margin(Margin::symmetric(20, 12))
                     .stroke(Stroke::new(1.0, BORDER_LIGHT)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("ShieldOS")
-                            .size(18.0)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
+                    let badge = Frame::new()
+                        .fill(ACCENT_CRIMSON)
+                        .stroke(Stroke::new(1.0, ACCENT_EMBER))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::symmetric(9, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("SHIELDOS")
+                                    .font(FontId::monospace(12.5))
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                        });
+                    draw_3d_bevel(ui.painter(), badge.response.rect, 4.0, 0.4, ACCENT_EMBER);
                     ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(format!("v{ENGINE_VERSION}"))
-                            .font(FontId::monospace(11.5))
-                            .color(TEXT_MUTED),
-                    );
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("ENDPOINT SECURITY HUD")
+                                    .font(FontId::monospace(14.5))
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!("v{ENGINE_VERSION}"))
+                                    .font(FontId::monospace(10.5))
+                                    .color(ACCENT_EMERALD),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            system_node_badge(ui, "CORE ENGINE", ACCENT_EMERALD);
+                            system_node_badge(
+                                ui,
+                                "CRYPTO VAULT",
+                                if self.vault.is_some() { ACCENT_EMERALD } else { ACCENT_AMBER },
+                            );
+                            system_node_badge(
+                                ui,
+                                "THREAT INTEL",
+                                if self.live_intel { ACCENT_EMBER } else { ACCENT_AMBER },
+                            );
+                        });
+                    });
 
-                    ui.add_space(24.0);
-                    tab_button(ui, &mut self.tab, Tab::Scan, "Scan");
-                    tab_button(ui, &mut self.tab, Tab::Monitor, "Monitor");
-                    tab_button(ui, &mut self.tab, Tab::Vault, "Vault");
+                    ui.add_space(16.0);
+                    tab_button(ui, &mut self.tab, Tab::Scan, "SCAN");
+                    tab_button(ui, &mut self.tab, Tab::Monitor, "MONITOR");
+                    tab_button(ui, &mut self.tab, Tab::Vault, "VAULT");
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (label, bg, fg) = if self.scanning {
-                            ("SCANNING", PASTEL_BLUE_BG, PASTEL_BLUE_FG)
+                            ("ACTIVE SCAN", PASTEL_BLUE_BG, ACCENT_AMBER)
+                        } else if has_active_threats {
+                            ("THREAT ALERT", PASTEL_RED_BG, PASTEL_RED_FG)
                         } else if self.monitor_handle.is_some() {
-                            ("STANDBY WATCH", PASTEL_GREEN_BG, PASTEL_GREEN_FG)
+                            ("WATCH READY", PASTEL_GREEN_BG, ACCENT_EMERALD)
                         } else {
-                            ("IDLE", BG_SUBTLE, TEXT_MUTED)
+                            ("STANDBY 0%", BG_SUBTLE, TEXT_MUTED)
                         };
                         status_pill(ui, label, bg, fg);
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new(format!("{:.1} MB RAM", mem.working_set_mb()))
-                                .font(FontId::monospace(11.5))
-                                .color(TEXT_MUTED),
+                            RichText::new(format!("MEM {:.1} MB", mem.working_set_mb()))
+                                .font(FontId::monospace(11.0))
+                                .color(ACCENT_EMERALD),
                         );
                     });
                 });
+
+                ui.add_space(7.0);
+                let (stripe_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), egui::Sense::hover());
+                let (fg_s, bg_s) = if has_active_threats {
+                    (ACCENT_AMBER, Color32::from_rgb(65, 12, 10))
+                } else if self.scanning {
+                    (ACCENT_EMBER, BG_CANVAS)
+                } else {
+                    (Color32::from_rgb(138, 32, 24), Color32::from_rgb(22, 15, 14))
+                };
+                draw_hazard_stripes(&ui.painter_at(stripe_rect), stripe_rect, fg_s, bg_s, 10.0);
             });
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG_CANVAS).inner_margin(Margin::same(24)))
+            .frame(Frame::new().fill(BG_CANVAS).inner_margin(Margin::same(18)))
             .show(ui, |ui| {
-                match self.tab {
-                    Tab::Scan => self.render_scan_tab(ui, &ctx),
-                    Tab::Monitor => self.render_monitor_tab(ui, &ctx),
-                    Tab::Vault => self.render_vault_tab(ui),
-                }
+                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    match self.tab {
+                        Tab::Scan => self.render_scan_tab(ui, &ctx),
+                        Tab::Monitor => self.render_monitor_tab(ui, &ctx),
+                        Tab::Vault => self.render_vault_tab(ui),
+                    }
+                });
 
-                ui.add_space(10.0);
-                ui.label(RichText::new(&self.status_note).size(12.0).color(TEXT_MUTED));
+                ui.add_space(8.0);
+                // Minimalist harmonic telemetry bar (static at 0% CPU when idle)
+                let (wave_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), egui::Sense::hover());
+                let wave_phase = if self.popup_loading || self.scanning {
+                    self.popup_started_at.elapsed().as_secs_f32() * 3.0
+                } else {
+                    0.0
+                };
+                draw_telemetry_waveform(&ui.painter_at(wave_rect), wave_rect, wave_phase, has_active_threats);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("STATUS //")
+                            .font(FontId::monospace(11.0))
+                            .strong()
+                            .color(ACCENT_EMERALD),
+                    );
+                    ui.label(
+                        RichText::new(&self.status_note)
+                            .font(FontId::monospace(11.5))
+                            .color(TEXT_BODY),
+                    );
+                });
             });
 
         self.render_processing_popup(&ctx);
@@ -826,31 +907,40 @@ impl ShieldApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let sync_lbl = if self.syncing_intel { "Syncing..." } else { "Sync Intel Feeds" };
                     if ui
-                        .add_enabled(
-                            !self.scanning && !self.syncing_intel,
-                            egui::Button::new(RichText::new(sync_lbl).size(12.0).color(TEXT_PRIMARY))
-                                .fill(BG_CARD)
-                                .stroke(Stroke::new(1.0, BORDER_LIGHT))
-                                .corner_radius(CornerRadius::same(6)),
-                        )
+                        .add_enabled_ui(!self.scanning && !self.syncing_intel, |ui| {
+                            tactical_button(
+                                ui,
+                                "sync_intel_btn",
+                                sync_lbl,
+                                BG_SUBTLE,
+                                Color32::from_rgb(56, 30, 24),
+                                BORDER_LIGHT,
+                                ACCENT_EMBER,
+                                ACCENT_EMBER,
+                                Vec2::new(112.0, 30.0),
+                            )
+                        })
+                        .inner
                         .clicked()
                     {
                         self.sync_intel_feeds(ctx);
                     }
 
                     if ui
-                        .add_enabled(
-                            !self.scanning && !self.syncing_intel,
-                            egui::Button::new(
-                                RichText::new("Quick Scan (System + Services)")
-                                    .size(12.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
+                        .add_enabled_ui(!self.scanning && !self.syncing_intel, |ui| {
+                            tactical_button(
+                                ui,
+                                "quick_scan_btn",
+                                "QUICK SCAN (SYSTEM)",
+                                Color32::from_rgb(218, 146, 18),
+                                ACCENT_AMBER,
+                                ACCENT_AMBER,
+                                TEXT_PRIMARY,
+                                Color32::from_rgb(16, 12, 12),
+                                Vec2::new(152.0, 30.0),
                             )
-                            .fill(TEXT_PRIMARY)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(6)),
-                        )
+                        })
+                        .inner
                         .clicked()
                     {
                         self.start_quick_scan(ctx);
@@ -904,18 +994,20 @@ impl ShieldApp {
                     ui.checkbox(&mut self.filter_threats_only, "Detections only");
                     if (self.last_summary.is_some() || self.last_url_report.is_some())
                         && ui
-                            .add_enabled(
-                                !self.scanning && !self.syncing_intel,
-                                egui::Button::new(
-                                    RichText::new("Explain with AI")
-                                        .size(12.0)
-                                        .strong()
-                                        .color(TEXT_PRIMARY),
+                            .add_enabled_ui(!self.scanning && !self.syncing_intel, |ui| {
+                                tactical_button(
+                                    ui,
+                                    "explain_ai_btn",
+                                    "EXPLAIN WITH AI",
+                                    PASTEL_YELLOW_BG,
+                                    Color32::from_rgb(76, 48, 10),
+                                    ACCENT_AMBER,
+                                    TEXT_PRIMARY,
+                                    ACCENT_AMBER,
+                                    Vec2::new(126.0, 28.0),
                                 )
-                                .fill(PASTEL_BLUE_BG)
-                                .stroke(Stroke::new(1.0, BORDER_LIGHT))
-                                .corner_radius(CornerRadius::same(6)),
-                            )
+                            })
+                            .inner
                             .clicked()
                     {
                         if let Some(sel) = self.selected_report
@@ -948,14 +1040,21 @@ impl ShieldApp {
 
             if !self.last_runtime_alerts.is_empty() {
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Runtime Alerts — Processes / Services / Startup ({})",
-                        self.last_runtime_alerts.len()
-                    ))
-                    .size(12.5)
-                    .strong()
-                    .color(PASTEL_RED_FG),
+                let (alert_bar, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), egui::Sense::hover());
+                let p_alert = ui.painter_at(alert_bar);
+                draw_hazard_stripes(&p_alert, alert_bar, ACCENT_AMBER, Color32::from_rgb(72, 10, 10), 12.0);
+                p_alert.rect_filled(
+                    egui::Rect::from_center_size(alert_bar.center(), Vec2::new(290.0, 16.0)),
+                    2.0,
+                    Color32::from_rgb(16, 12, 12),
+                );
+                p_alert.text(
+                    alert_bar.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("ALERT // RUNTIME FINDINGS ({})", self.last_runtime_alerts.len()),
+                    FontId::monospace(11.0),
+                    ACCENT_AMBER,
                 );
                 ui.add_space(4.0);
                 for alert in &self.last_runtime_alerts {
@@ -963,7 +1062,7 @@ impl ShieldApp {
                         .fill(PASTEL_RED_BG)
                         .inner_margin(Margin::symmetric(10, 7))
                         .stroke(Stroke::new(1.0, BORDER_LIGHT))
-                        .corner_radius(CornerRadius::same(6))
+                        .corner_radius(CornerRadius::same(2))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 status_pill(
@@ -1013,12 +1112,27 @@ impl ShieldApp {
                             continue;
                         }
                         let is_selected = self.selected_report == Some(idx);
-                        let row_bg = if is_selected { BG_SUBTLE } else { BG_CARD };
-                        Frame::new()
+                        let row_id = ui.make_persistent_id(("scan_row", idx));
+                        let hover_t = ui.ctx().animate_bool_with_time(
+                            row_id,
+                            ui.rect_contains_pointer(egui::Rect::from_min_size(
+                                ui.cursor().min,
+                                Vec2::new(ui.available_width(), 32.0),
+                            )),
+                            0.14,
+                        );
+                        let base_bg = if is_selected { BG_SUBTLE } else { BG_CARD };
+                        let row_bg = lerp_color(base_bg, Color32::from_rgb(46, 26, 23), hover_t);
+                        let row_border = lerp_color(
+                            BORDER_LIGHT,
+                            if is_selected { ACCENT_AMBER } else { ACCENT_EMBER },
+                            hover_t.max(if is_selected { 0.85 } else { 0.0 }),
+                        );
+                        let row_resp = Frame::new()
                             .fill(row_bg)
                             .inner_margin(Margin::symmetric(10, 7))
-                            .stroke(Stroke::new(1.0, BORDER_LIGHT))
-                            .corner_radius(CornerRadius::same(6))
+                            .stroke(Stroke::new(1.0, row_border))
+                            .corner_radius(CornerRadius::same(4))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     let (bg, fg) = verdict_colors(rep.verdict);
@@ -1055,6 +1169,7 @@ impl ShieldApp {
                                     });
                                 });
                             });
+                        draw_3d_bevel(ui.painter(), row_resp.response.rect, 4.0, hover_t, row_border);
                         ui.add_space(4.0);
                     }
                 });
@@ -1532,7 +1647,7 @@ impl ShieldApp {
                         .fill(BG_SUBTLE)
                         .inner_margin(Margin::same(10))
                         .stroke(Stroke::new(1.0, BORDER_LIGHT))
-                        .corner_radius(CornerRadius::same(6))
+                        .corner_radius(CornerRadius::same(2))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 status_pill(ui, &item.threat_summary, PASTEL_RED_BG, PASTEL_RED_FG);
@@ -1593,85 +1708,122 @@ impl ShieldApp {
             return;
         }
 
-        let accent_stroke = match self.popup_verdict {
-            Some(Verdict::Clean) => Stroke::new(1.5, PASTEL_GREEN_FG),
-            Some(Verdict::Suspicious) => Stroke::new(1.5, PASTEL_YELLOW_FG),
-            Some(Verdict::Malicious) => Stroke::new(1.5, PASTEL_RED_FG),
-            _ => Stroke::new(1.5, TEXT_PRIMARY),
+        let accent_color = match self.popup_verdict {
+            Some(Verdict::Clean) => ACCENT_EMERALD,
+            Some(Verdict::Suspicious) => ACCENT_AMBER,
+            Some(Verdict::Malicious) => ACCENT_CRIMSON,
+            _ => ACCENT_EMBER,
         };
 
+        // Smooth entrance slide-up animation (~220ms)
+        let age = self.popup_started_at.elapsed().as_secs_f32();
+        let enter_t = (age / 0.22).clamp(0.0, 1.0);
+        let ease_out = 1.0 - (1.0 - enter_t).powi(3);
+        let y_offset = -20.0 + (1.0 - ease_out) * 16.0;
+
         egui::Area::new(egui::Id::unique("shieldos_processing_notice"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -20.0))
+            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-20.0, y_offset))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                Frame::new()
-                    .fill(BG_CARD)
-                    .stroke(accent_stroke)
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(16))
+                let frame_resp = Frame::new()
+                    .fill(Color32::from_rgb(20, 16, 15))
+                    .stroke(Stroke::new(1.5, accent_color))
+                    .corner_radius(CornerRadius::same(5))
+                    .inner_margin(Margin::same(13))
                     .show(ui, |ui| {
-                        ui.set_width(390.0);
+                        ui.set_width(405.0);
+
+                        // Top diagonal security ribbon + status badge
+                        let (top_bar, _) =
+                            ui.allocate_exact_size(Vec2::new(405.0, 11.0), egui::Sense::hover());
+                        let p_top = ui.painter_at(top_bar);
+                        let (stripe_fg, stripe_bg, tag_txt) = match self.popup_verdict {
+                            Some(Verdict::Malicious) => (ACCENT_AMBER, Color32::from_rgb(80, 12, 10), "SHIELDOS // CRITICAL ALERT"),
+                            Some(Verdict::Suspicious) => (ACCENT_AMBER, Color32::from_rgb(28, 22, 14), "SHIELDOS // CAUTION"),
+                            Some(Verdict::Clean) => (ACCENT_EMERALD, Color32::from_rgb(14, 34, 18), "SHIELDOS // VERIFIED"),
+                            _ => (ACCENT_CRIMSON, Color32::from_rgb(24, 15, 14), "SHIELDOS // ANALYSIS"),
+                        };
+                        draw_hazard_stripes(&p_top, top_bar, stripe_fg, stripe_bg, 9.0);
+                        let badge_rect = egui::Rect::from_min_size(top_bar.min, Vec2::new(192.0, 11.0));
+                        p_top.rect_filled(badge_rect, 2.0, Color32::from_rgb(20, 16, 15));
+                        p_top.text(
+                            badge_rect.left_center() + Vec2::new(4.0, 0.0),
+                            egui::Align2::LEFT_CENTER,
+                            tag_txt,
+                            FontId::monospace(9.5),
+                            accent_color,
+                        );
+
+                        ui.add_space(9.0);
                         ui.horizontal(|ui| {
-                            // Left animated orbital scanner stage (72x72), inspired by EVA processing_queue
+                            // Left animated dual-ring targeting reticle (72x72) in recessed 3D well
                             let (rect, _) =
                                 ui.allocate_exact_size(Vec2::splat(72.0), egui::Sense::hover());
                             let painter = ui.painter_at(rect);
                             let center = rect.center();
+                            painter.rect_filled(rect, 4.0, Color32::from_rgb(13, 11, 11));
+                            painter.rect_stroke(
+                                rect.shrink(0.5),
+                                4.0,
+                                Stroke::new(1.0, Color32::from_rgb(90, 26, 20)),
+                                egui::StrokeKind::Inside,
+                            );
 
                             if self.popup_loading {
                                 let t = self.popup_started_at.elapsed().as_secs_f32();
-                                painter.circle_stroke(center, 28.0, Stroke::new(1.5, BORDER_LIGHT));
+                                painter.circle_stroke(center, 27.0, Stroke::new(1.0, BORDER_LIGHT));
                                 draw_egui_arc(
                                     &painter,
                                     center,
-                                    28.0,
-                                    t * 3.8,
-                                    t * 3.8 + 2.3,
-                                    Stroke::new(2.8, TEXT_PRIMARY),
+                                    27.0,
+                                    t * 4.0,
+                                    t * 4.0 + 2.3,
+                                    Stroke::new(2.5, ACCENT_CRIMSON),
                                 );
                                 draw_egui_arc(
                                     &painter,
                                     center,
-                                    19.0,
+                                    18.5,
                                     -t * 5.2,
-                                    -t * 5.2 + 1.9,
-                                    Stroke::new(2.0, PASTEL_BLUE_FG),
+                                    -t * 5.2 + 2.0,
+                                    Stroke::new(2.0, ACCENT_EMERALD),
                                 );
-                                let r = 5.0 + (t * 4.5).sin().abs() * 2.5;
-                                painter.circle_filled(center, r, TEXT_PRIMARY);
+                                let r = 4.5 + (t * 4.8).sin().abs() * 2.5;
+                                painter.circle_filled(center, r, ACCENT_AMBER);
                             } else {
                                 let v = self.popup_verdict.unwrap_or(Verdict::Clean);
                                 let (bg, fg) = verdict_colors(v);
-                                painter.circle_filled(center, 26.0, bg);
-                                painter.circle_stroke(center, 26.0, Stroke::new(1.8, fg));
+                                painter.circle_filled(center, 25.0, bg);
+                                painter.circle_stroke(center, 25.0, Stroke::new(1.8, fg));
                                 let glyph = match v {
                                     Verdict::Clean => "OK",
-                                    Verdict::Suspicious => "!",
-                                    Verdict::Malicious => "X",
-                                    Verdict::Skipped => "-",
+                                    Verdict::Suspicious => "WARN",
+                                    Verdict::Malicious => "CRIT",
+                                    Verdict::Skipped => "--",
                                 };
                                 painter.text(
                                     center,
                                     egui::Align2::CENTER_CENTER,
                                     glyph,
-                                    FontId::proportional(16.0),
+                                    FontId::monospace(13.5),
                                     fg,
                                 );
                             }
+                            decorate_corner_ticks(&painter, rect, ACCENT_EMERALD, 0.7);
 
                             ui.add_space(10.0);
 
                             ui.vertical(|ui| {
                                 ui.label(
                                     RichText::new(&self.popup_title)
-                                        .size(14.0)
+                                        .size(13.5)
                                         .strong()
                                         .color(TEXT_PRIMARY),
                                 );
                                 ui.add_space(3.0);
                                 ui.label(
                                     RichText::new(&self.popup_message)
-                                        .size(12.0)
+                                        .font(FontId::monospace(11.5))
                                         .color(TEXT_BODY),
                                 );
                                 ui.add_space(3.0);
@@ -1681,13 +1833,19 @@ impl ShieldApp {
                                         .color(TEXT_MUTED),
                                 );
                                 ui.add_space(6.0);
-                                if secondary_button(ui, "Cerrar").clicked() {
+                                if secondary_button(ui, "CLOSE").clicked() {
                                     self.popup_visible = false;
                                     self.popup_dismiss_at = None;
                                 }
                             });
                         });
+
+                        ui.add_space(7.0);
+                        let (bot_bar, _) =
+                            ui.allocate_exact_size(Vec2::new(405.0, 4.0), egui::Sense::hover());
+                        draw_hazard_stripes(&ui.painter_at(bot_bar), bot_bar, stripe_fg, stripe_bg, 9.0);
                     });
+                draw_3d_bevel(ui.painter(), frame_resp.response.rect, 5.0, 0.85, accent_color);
             });
     }
 }
@@ -1710,21 +1868,190 @@ fn draw_egui_arc(
     painter.add(egui::Shape::line(pts, stroke));
 }
 
+fn draw_hazard_stripes(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    fg: Color32,
+    bg: Color32,
+    pitch: f32,
+) {
+    painter.rect_filled(rect, 0.0, bg);
+    let p = painter.with_clip_rect(rect);
+    let h = rect.height();
+    let mut x = rect.left() - h;
+    let stroke = Stroke::new((pitch * 0.42).max(2.0), fg);
+    while x < rect.right() + h {
+        p.line_segment(
+            [egui::pos2(x, rect.bottom()), egui::pos2(x + h, rect.top())],
+            stroke,
+        );
+        x += pitch;
+    }
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let lerp = |x: u8, y: u8| -> u8 { ((x as f32) + ((y as f32) - (x as f32)) * t).round() as u8 };
+    Color32::from_rgba_premultiplied(
+        lerp(a.r(), b.r()),
+        lerp(a.g(), b.g()),
+        lerp(a.b(), b.b()),
+        lerp(a.a(), b.a()),
+    )
+}
+
+fn draw_3d_bevel(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    corner_r: f32,
+    hover_t: f32,
+    accent: Color32,
+) {
+    // Soft elevated drop shadows under surface
+    let shadow_alpha = (90.0 + hover_t * 50.0) as u8;
+    painter.rect_stroke(
+        rect.translate(Vec2::new(0.0, 2.0)),
+        corner_r,
+        Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, shadow_alpha)),
+        egui::StrokeKind::Outside,
+    );
+
+    // Minimalist 3D top specular highlight rim + bottom recessed edge
+    let top_alpha = (28.0 + hover_t * 55.0) as u8;
+    let top_rim = lerp_color(
+        Color32::from_rgba_unmultiplied(255, 224, 208, top_alpha),
+        accent,
+        hover_t * 0.45,
+    );
+    let pad = corner_r.max(2.0);
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + pad, rect.top() + 1.0),
+            egui::pos2(rect.right() - pad, rect.top() + 1.0),
+        ],
+        Stroke::new(1.0, top_rim),
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + pad, rect.bottom() - 1.0),
+            egui::pos2(rect.right() - pad, rect.bottom() - 1.0),
+        ],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(4, 2, 2, 185)),
+    );
+
+    if hover_t > 0.02 {
+        decorate_corner_ticks(painter, rect, accent, hover_t);
+    }
+}
+
+fn decorate_corner_ticks(painter: &egui::Painter, rect: egui::Rect, accent: Color32, alpha_t: f32) {
+    let a = (alpha_t.clamp(0.0, 1.0) * 235.0) as u8;
+    let col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), a);
+    let arm = 7.0;
+    let st = Stroke::new(1.5, col);
+    let tl = rect.left_top();
+    let tr = rect.right_top();
+    let bl = rect.left_bottom();
+    let br = rect.right_bottom();
+    for seg in [
+        [tl, tl + Vec2::new(arm, 0.0)],
+        [tl, tl + Vec2::new(0.0, arm)],
+        [tr, tr + Vec2::new(-arm, 0.0)],
+        [tr, tr + Vec2::new(0.0, arm)],
+        [bl, bl + Vec2::new(arm, 0.0)],
+        [bl, bl + Vec2::new(0.0, -arm)],
+        [br, br + Vec2::new(-arm, 0.0)],
+        [br, br + Vec2::new(0.0, -arm)],
+    ] {
+        painter.line_segment(seg, st);
+    }
+}
+
+fn draw_telemetry_waveform(painter: &egui::Painter, rect: egui::Rect, phase: f32, alert_mode: bool) {
+    painter.rect_filled(rect, 3.0, Color32::from_rgb(13, 11, 11));
+    painter.rect_stroke(
+        rect,
+        3.0,
+        Stroke::new(1.0, Color32::from_rgb(65, 20, 16)),
+        egui::StrokeKind::Inside,
+    );
+    let p = painter.with_clip_rect(rect);
+    let cy = rect.center().y;
+    let w = rect.width().max(1.0);
+    let amp = rect.height() * 0.34;
+    let wave_col = if alert_mode { ACCENT_AMBER } else { ACCENT_CRIMSON };
+
+    for strand in 0..3 {
+        let shift = strand as f32 * 0.55;
+        let pts: Vec<egui::Pos2> = (0..=48)
+            .map(|i| {
+                let u = i as f32 / 48.0;
+                let y = cy + ((u * std::f32::consts::TAU * 2.5) + phase + shift).sin() * amp;
+                egui::pos2(rect.left() + u * w, y)
+            })
+            .collect();
+        p.add(egui::Shape::line(
+            pts,
+            Stroke::new(if strand == 0 { 1.3 } else { 0.8 }, wave_col),
+        ));
+    }
+
+    let cross_st = Stroke::new(1.0, ACCENT_EMERALD);
+    for col in 1..6 {
+        let cx = rect.left() + (col as f32 / 6.0) * w;
+        p.line_segment([egui::pos2(cx - 3.0, cy), egui::pos2(cx + 3.0, cy)], cross_st);
+        p.line_segment([egui::pos2(cx, cy - 3.0), egui::pos2(cx, cy + 3.0)], cross_st);
+    }
+}
+
+fn system_node_badge(ui: &mut egui::Ui, label: &str, dot_color: Color32) {
+    let id = ui.make_persistent_id(("sys_node", label));
+    let hover_t = ui.ctx().animate_bool_with_time(
+        id,
+        ui.rect_contains_pointer(egui::Rect::from_min_size(ui.cursor().min, Vec2::new(105.0, 20.0))),
+        0.15,
+    );
+    let bg = lerp_color(Color32::from_rgb(22, 15, 14), Color32::from_rgb(42, 22, 19), hover_t);
+    let border = lerp_color(Color32::from_rgb(86, 26, 20), dot_color, hover_t * 0.8);
+    let frame = Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::symmetric(7, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(6.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot_r.center(), 2.8, dot_color);
+                ui.label(
+                    RichText::new(label)
+                        .font(FontId::monospace(9.5))
+                        .color(lerp_color(TEXT_BODY, TEXT_PRIMARY, hover_t)),
+                );
+            });
+        });
+    draw_3d_bevel(ui.painter(), frame.response.rect, 3.0, hover_t * 0.6, dot_color);
+}
+
 fn configure_minimalist_visuals(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::light();
+    let mut visuals = egui::Visuals::dark();
+    visuals.override_text_color = Some(TEXT_BODY);
     visuals.panel_fill = BG_CANVAS;
     visuals.window_fill = BG_CANVAS;
-    visuals.extreme_bg_color = BG_CARD;
+    visuals.extreme_bg_color = Color32::from_rgb(13, 11, 11);
     visuals.faint_bg_color = BG_SUBTLE;
     visuals.widgets.noninteractive.bg_fill = BG_CARD;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_LIGHT);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_BODY);
-    visuals.widgets.inactive.bg_fill = BG_CARD;
+    visuals.widgets.inactive.bg_fill = BG_SUBTLE;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_LIGHT);
-    visuals.widgets.hovered.bg_fill = BG_SUBTLE;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, TEXT_MUTED);
-    visuals.selection.bg_fill = PASTEL_BLUE_BG;
-    visuals.selection.stroke = Stroke::new(1.0, PASTEL_BLUE_FG);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(48, 22, 18);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT_EMBER);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.active.bg_fill = Color32::from_rgb(65, 20, 16);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_CRIMSON);
+    visuals.selection.bg_fill = Color32::from_rgb(84, 24, 18);
+    visuals.selection.stroke = Stroke::new(1.0, ACCENT_AMBER);
     ctx.set_visuals(visuals);
 }
 
@@ -1732,71 +2059,181 @@ fn card_frame() -> Frame {
     Frame::new()
         .fill(BG_CARD)
         .stroke(Stroke::new(1.0, BORDER_LIGHT))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(18))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(16))
 }
 
 fn kpi_card(ui: &mut egui::Ui, label: &str, value: &str, value_color: Color32) {
-    card_frame().show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.label(RichText::new(label).size(10.5).color(TEXT_MUTED));
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(value)
-                .font(FontId::monospace(20.0))
-                .strong()
-                .color(value_color),
-        );
-    });
+    let id = ui.make_persistent_id(("kpi_card", label));
+    let hover_t = ui.ctx().animate_bool_with_time(
+        id,
+        ui.rect_contains_pointer(egui::Rect::from_min_size(
+            ui.cursor().min,
+            Vec2::new(ui.available_width(), 72.0),
+        )),
+        0.16,
+    );
+    let bg = lerp_color(BG_CARD, Color32::from_rgb(38, 24, 22), hover_t);
+    let border = lerp_color(BORDER_LIGHT, ACCENT_EMBER, hover_t);
+    let inner = Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new(label)
+                    .font(FontId::monospace(10.0))
+                    .color(lerp_color(TEXT_MUTED, ACCENT_AMBER, hover_t)),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(value)
+                    .font(FontId::monospace(20.0))
+                    .strong()
+                    .color(lerp_color(value_color, TEXT_PRIMARY, hover_t * 0.25)),
+            );
+        });
+    draw_3d_bevel(ui.painter(), inner.response.rect, 4.0, hover_t, border);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tactical_button(
+    ui: &mut egui::Ui,
+    _id_salt: &str,
+    label: &str,
+    base_bg: Color32,
+    hover_bg: Color32,
+    base_border: Color32,
+    hover_border: Color32,
+    text_col: Color32,
+    min_size: Vec2,
+) -> egui::Response {
+    let text_width = label.len() as f32 * 7.6 + 22.0;
+    let size = Vec2::new(min_size.x.max(text_width), min_size.y);
+    let (rect, resp) = ui.allocate_at_least(size, egui::Sense::click());
+    let enabled = ui.is_enabled();
+    let hover_t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && enabled, 0.16);
+    let active_t = if enabled && resp.is_pointer_button_down_on() {
+        1.0
+    } else {
+        0.0
+    };
+    let draw_rect = rect.translate(Vec2::new(0.0, active_t * 1.0));
+    let bg = if enabled {
+        lerp_color(base_bg, hover_bg, hover_t)
+    } else {
+        lerp_color(base_bg, BG_CANVAS, 0.55)
+    };
+    let border = if enabled {
+        lerp_color(base_border, hover_border, hover_t)
+    } else {
+        Color32::from_rgb(64, 34, 30)
+    };
+    let fg = if enabled {
+        lerp_color(text_col, Color32::WHITE, hover_t * 0.3)
+    } else {
+        Color32::from_rgb(138, 118, 112)
+    };
+    let painter = ui.painter();
+
+    painter.rect_filled(draw_rect, 4.0, bg);
+    painter.rect_stroke(draw_rect, 4.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    draw_3d_bevel(painter, draw_rect, 4.0, hover_t * (1.0 - active_t * 0.7), border);
+    painter.text(
+        draw_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::monospace(11.5),
+        fg,
+    );
+    resp
 }
 
 fn tab_button(ui: &mut egui::Ui, current: &mut Tab, target: Tab, label: &str) {
     let active = *current == target;
-    let color = if active { TEXT_PRIMARY } else { TEXT_MUTED };
-    let resp = ui.add(
-        egui::Button::new(RichText::new(label).size(13.5).strong().color(color))
-            .fill(if active { BG_SUBTLE } else { Color32::TRANSPARENT })
-            .stroke(if active {
-                Stroke::new(1.0, BORDER_LIGHT)
-            } else {
-                Stroke::NONE
-            })
-            .corner_radius(CornerRadius::same(6)),
+    let id = ui.make_persistent_id(("tab_active", label));
+    let active_t = ui.ctx().animate_bool_with_time(id, active, 0.18);
+    let resp = tactical_button(
+        ui,
+        label,
+        label,
+        lerp_color(BG_SUBTLE, ACCENT_CRIMSON, active_t),
+        lerp_color(Color32::from_rgb(56, 26, 22), Color32::from_rgb(238, 52, 38), active_t),
+        lerp_color(BORDER_LIGHT, ACCENT_AMBER, active_t),
+        ACCENT_AMBER,
+        lerp_color(TEXT_MUTED, Color32::WHITE, active_t),
+        Vec2::new(78.0, 28.0),
     );
+    if active_t > 0.05 {
+        let r = resp.rect;
+        let half_w = (r.width() * 0.42) * active_t;
+        ui.painter().line_segment(
+            [
+                egui::pos2(r.center().x - half_w, r.bottom() - 2.0),
+                egui::pos2(r.center().x + half_w, r.bottom() - 2.0),
+            ],
+            Stroke::new(2.0, ACCENT_AMBER),
+        );
+    }
     if resp.clicked() {
         *current = target;
     }
 }
 
 fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(label).size(12.5).color(Color32::WHITE))
-            .fill(TEXT_PRIMARY)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(6))
-            .min_size(Vec2::new(96.0, 32.0)),
-    )
+    ui.add_enabled_ui(enabled, |ui| {
+        tactical_button(
+            ui,
+            label,
+            label,
+            ACCENT_CRIMSON,
+            Color32::from_rgb(245, 58, 42),
+            ACCENT_EMBER,
+            ACCENT_AMBER,
+            Color32::WHITE,
+            Vec2::new(104.0, 32.0),
+        )
+    })
+    .inner
 }
 
 fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(label).size(12.5).color(TEXT_PRIMARY))
-            .fill(BG_CARD)
-            .stroke(Stroke::new(1.0, BORDER_LIGHT))
-            .corner_radius(CornerRadius::same(6))
-            .min_size(Vec2::new(72.0, 32.0)),
+    tactical_button(
+        ui,
+        label,
+        label,
+        BG_SUBTLE,
+        Color32::from_rgb(56, 30, 26),
+        BORDER_LIGHT,
+        ACCENT_EMBER,
+        TEXT_PRIMARY,
+        Vec2::new(80.0, 30.0),
     )
 }
 
 fn status_pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
-    Frame::new()
+    let resp = Frame::new()
         .fill(bg)
-        .corner_radius(CornerRadius::same(255))
-        .inner_margin(Margin::symmetric(8, 3))
+        .stroke(Stroke::new(1.0, fg))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::symmetric(7, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(10.5).strong().color(fg));
+            ui.label(
+                RichText::new(text)
+                    .font(FontId::monospace(10.0))
+                    .strong()
+                    .color(fg),
+            );
         });
+    ui.painter().line_segment(
+        [
+            egui::pos2(resp.response.rect.left() + 3.0, resp.response.rect.top() + 1.0),
+            egui::pos2(resp.response.rect.right() - 3.0, resp.response.rect.top() + 1.0),
+        ],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 240, 230, 42)),
+    );
 }
 
 fn verdict_colors(v: Verdict) -> (Color32, Color32) {
@@ -1812,7 +2249,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([980.0, 680.0])
         .with_min_inner_size([760.0, 520.0])
-        .with_title("ShieldOS");
+        .with_title("ShieldOS — Endpoint Security");
 
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/shieldos.png")) {
         viewport = viewport.with_icon(Arc::new(icon));
