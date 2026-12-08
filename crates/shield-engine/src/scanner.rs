@@ -1,3 +1,4 @@
+use crate::ai::PeMlClassifierDetector;
 use crate::detector::{Detector, FileAnomalyDetector, ScanContext, ScriptHeuristicDetector};
 use crate::error::{EngineError, Result};
 use crate::intel::{
@@ -42,6 +43,7 @@ impl ScanEngine {
             detectors: vec![
                 Box::new(FileAnomalyDetector),
                 Box::new(ScriptHeuristicDetector),
+                Box::new(PeMlClassifierDetector),
             ],
             local_intel: LocalIntelFeed::builtin(),
             intel_provider: None,

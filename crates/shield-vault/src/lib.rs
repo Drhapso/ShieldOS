@@ -1,9 +1,11 @@
 //! ShieldOS Vault: ACID scan-result cache and ChaCha20-Poly1305 encrypted quarantine store.
 
+pub mod baseline;
 pub mod cache;
 pub mod error;
 pub mod quarantine;
 
+pub use baseline::{BaselineEntry, BaselineStore};
 pub use cache::{CacheEntry, CacheStats, ScanCache};
 pub use error::{Result, VaultError};
 pub use quarantine::{QuarantineEntry, QuarantineVault};
@@ -42,6 +44,7 @@ impl ShieldVault {
         };
         vault.cache().ensure_table()?;
         vault.quarantine().ensure_table()?;
+        vault.baseline().ensure_table()?;
         Ok(vault)
     }
 
@@ -55,5 +58,9 @@ impl ShieldVault {
 
     pub fn quarantine(&self) -> QuarantineVault {
         QuarantineVault::new(Arc::clone(&self.db), self.root_dir.clone())
+    }
+
+    pub fn baseline(&self) -> BaselineStore {
+        BaselineStore::new(Arc::clone(&self.db))
     }
 }

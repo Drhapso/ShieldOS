@@ -1,11 +1,13 @@
 //! ShieldOS Threat Intelligence connector: anchors file hashes and extracted IoCs
 //! against malware repositories, public sandboxes, threat-intel feeds, MITRE ATT&CK, and CVE/NVD.
 
+pub mod ai_triage;
 pub mod config;
 pub mod error;
 pub mod http;
 pub mod providers;
 
+pub use ai_triage::{AiExplanation, build_redacted_summary, explain_report};
 pub use config::IntelKeysConfig;
 pub use error::{IntelError, Result};
 pub use http::WinHttpClient;

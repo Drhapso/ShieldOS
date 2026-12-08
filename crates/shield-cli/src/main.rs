@@ -6,8 +6,8 @@ use shield_engine::{
     ScanReport, Verdict, evaluate_repository_intel, evaluate_url_intel,
 };
 use shield_intel::{
-    CompositeIntelProvider, IntelKeysConfig, WinHttpClient, load_local_feed_for_vault,
-    source_catalog, sync_public_feeds,
+    AiExplanation, CompositeIntelProvider, IntelKeysConfig, WinHttpClient, explain_report,
+    load_local_feed_for_vault, source_catalog, sync_public_feeds,
 };
 use shield_monitor::{
     AnalysisPopup, MonitorConfig, MonitorEvent, QuickScanReport, install_startup_entry,
@@ -95,6 +95,8 @@ enum Commands {
     },
     /// Show engine, vault, and live RAM telemetry
     Status,
+    /// Generate an AI triage explanation for a file, URL, or quick system scan (never uploads files)
+    Explain(ExplainArgs),
     /// Preview the bottom-right animated analysis popup window
     PopupDemo,
     /// Launch the minimalist ShieldOS graphical interface
@@ -191,6 +193,22 @@ struct QuickScanArgs {
 struct ScanUrlArgs {
     #[arg(long)]
     url: String,
+    #[arg(long)]
+    offline: bool,
+}
+
+#[derive(Args)]
+struct ExplainArgs {
+    /// Target local file path to scan and explain
+    #[arg(long)]
+    file: Option<PathBuf>,
+    /// Target URL to analyze and explain
+    #[arg(long)]
+    url: Option<String>,
+    /// Run a quick system & services scan and explain findings
+    #[arg(long)]
+    quick_scan: bool,
+    /// Disable network calls (use local AI analyst & offline Threat Intel only)
     #[arg(long)]
     offline: bool,
 }
@@ -358,6 +376,7 @@ fn dispatch(cli: &Cli, command: Commands, human: bool) -> CliResult {
             let mem = sample_process_memory();
             let cache_stats = vault.cache().stats().map_err(vault_err)?;
             let q_count = vault.quarantine().list_entries().map_err(vault_err)?.len();
+            let baseline_entries = vault.baseline().entry_count().unwrap_or(0);
             #[derive(Serialize)]
             struct StatusData<'a> {
                 engine_version: &'a str,
@@ -366,6 +385,7 @@ fn dispatch(cli: &Cli, command: Commands, human: bool) -> CliResult {
                 vault_dir: PathBuf,
                 cache_entries: u64,
                 quarantine_entries: usize,
+                baseline_entries: u64,
                 working_set_mb: f64,
             }
             let data = StatusData {
@@ -375,17 +395,25 @@ fn dispatch(cli: &Cli, command: Commands, human: bool) -> CliResult {
                 vault_dir: vault.root_dir().to_path_buf(),
                 cache_entries: cache_stats.entry_count,
                 quarantine_entries: q_count,
+                baseline_entries,
                 working_set_mb: round2(mem.working_set_mb()),
             };
             if human {
                 println!("ShieldOS Engine v{} (rules v{}, {} rules)", data.engine_version, data.rules_version, data.rule_count);
-                println!("Vault: {} | Cache: {} entries | Quarantine: {} items | RAM: {:.2} MB",
-                    data.vault_dir.display(), data.cache_entries, data.quarantine_entries, data.working_set_mb);
+                println!(
+                    "Vault: {} | Cache: {} entries | Quarantine: {} items | Baseline: {} procs | RAM: {:.2} MB",
+                    data.vault_dir.display(),
+                    data.cache_entries,
+                    data.quarantine_entries,
+                    data.baseline_entries,
+                    data.working_set_mb
+                );
             } else {
                 emit_json("status", &data);
             }
             Ok(0)
         }
+        Commands::Explain(args) => cmd_explain(&args, ruleset, &vault_dir, human),
         Commands::PopupDemo => {
             if let Some(popup) = AnalysisPopup::show_loading(
                 "Analizando enlace copiado...",
@@ -1458,6 +1486,86 @@ fn build_service_cmdline_str(
         parts.push("--auto-quarantine".into());
     }
     parts.join(" ")
+}
+
+fn cmd_explain(args: &ExplainArgs, ruleset: RuleSet, vault_dir: &Path, human: bool) -> CliResult {
+    let keys = IntelKeysConfig::load(Some(vault_dir));
+    let ser_err = |e: serde_json::Error| {
+        (1, "SERIALIZE_ERROR", e.to_string(), "Unexpected report serialization failure.")
+    };
+    let eng_err = |e: shield_engine::EngineError| {
+        (1, "ENGINE_ERROR", e.to_string(), "Verify target path and ruleset.")
+    };
+
+    let (target_kind, report_val, exit_code) = if let Some(ref url) = args.url {
+        let local_feed = load_local_feed_for_vault(vault_dir);
+        let provider = (!args.offline).then(|| CompositeIntelProvider::open_lock_free(vault_dir));
+        let prov_ref = provider
+            .as_ref()
+            .map(|p| p as &dyn shield_engine::ThreatIntelProvider);
+        let opts = ScanOptions::default();
+        let rep = evaluate_url_intel(
+            url,
+            &local_feed,
+            prov_ref,
+            opts.suspicious_threshold,
+            opts.malicious_threshold,
+        );
+        let code = if matches!(rep.verdict, Verdict::Suspicious | Verdict::Malicious) { 3 } else { 0 };
+        ("url", serde_json::to_value(&rep).map_err(ser_err)?, code)
+    } else if let Some(ref path) = args.file {
+        if !path.is_file() {
+            return Err((
+                2,
+                "TARGET_NOT_FOUND",
+                format!("File does not exist: {}", path.display()),
+                "Provide a valid file path with `--file`.",
+            ));
+        }
+        let mut engine = ScanEngine::new(ruleset, ScanOptions::default()).map_err(eng_err)?;
+        engine.set_local_intel(load_local_feed_for_vault(vault_dir));
+        if !args.offline {
+            engine.set_intel_provider(Arc::new(CompositeIntelProvider::open_lock_free(vault_dir)));
+        }
+        let rep = engine.scan_file(path).map_err(eng_err)?;
+        let code = if matches!(rep.verdict, Verdict::Suspicious | Verdict::Malicious) { 3 } else { 0 };
+        ("file", serde_json::to_value(&rep).map_err(ser_err)?, code)
+    } else if args.quick_scan {
+        let vault = ShieldVault::open_at(vault_dir).map_err(vault_err)?;
+        let mut engine = ScanEngine::new(ruleset, ScanOptions::default()).map_err(eng_err)?;
+        engine.set_local_intel(load_local_feed_for_vault(vault_dir));
+        if !args.offline {
+            engine.set_intel_provider(Arc::new(CompositeIntelProvider::open_lock_free(vault_dir)));
+        }
+        let qrep = run_quick_system_scan(&engine, Some(&vault), true);
+        let code = if qrep.suspicious_count + qrep.malicious_count > 0 { 3 } else { 0 };
+        ("quick-scan", serde_json::to_value(&qrep).map_err(ser_err)?, code)
+    } else {
+        return Err((
+            2,
+            "INVALID_ARGUMENT",
+            "Specify --file <path>, --url <url>, or --quick-scan for `shieldos explain`.".into(),
+            "Run `shieldos explain --help` for usage.",
+        ));
+    };
+
+    let explanation: AiExplanation = explain_report(&keys, target_kind, &report_val, args.offline);
+    if human {
+        println!("=== ShieldOS AI Triage ({}) ===", explanation.backend);
+        println!("Target:          {}", explanation.target_summary);
+        println!("Risk Assessment: {}", explanation.risk_assessment);
+        println!("False Positive:  {}", explanation.false_positive_likelihood);
+        println!("Reasoning:       {}", explanation.reasoning);
+        if !explanation.recommended_actions.is_empty() {
+            println!("Recommended Actions:");
+            for act in &explanation.recommended_actions {
+                println!("  - {act}");
+            }
+        }
+    } else {
+        emit_json("explain", &explanation);
+    }
+    Ok(exit_code)
 }
 
 fn round2(v: f64) -> f64 {

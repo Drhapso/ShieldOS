@@ -10,8 +10,8 @@ use shield_engine::{
     ScanReport, ThreatIntelProvider, UrlScanReport, Verdict, evaluate_url_intel,
 };
 use shield_intel::{
-    CompositeIntelProvider, IntelKeysConfig, SyncSummary, WinHttpClient,
-    load_local_feed_for_vault, sync_public_feeds,
+    AiExplanation, CompositeIntelProvider, IntelKeysConfig, SyncSummary, WinHttpClient,
+    explain_report, load_local_feed_for_vault, sync_public_feeds,
 };
 use shield_monitor::{
     MonitorConfig, MonitorEvent, MonitorHandle, QuickScanReport, RuntimeAlert, ServiceLogEvent,
@@ -55,6 +55,7 @@ enum ScanMessage {
     SyncFinished(Result<SyncSummary, String>),
     UrlFinished(UrlScanReport),
     QuickScanFinished(QuickScanReport),
+    ExplainFinished(AiExplanation),
 }
 
 struct ShieldApp {
@@ -70,6 +71,7 @@ struct ShieldApp {
     scan_rx: Option<Receiver<ScanMessage>>,
     last_summary: Option<DirectoryScanSummary>,
     last_runtime_alerts: Vec<RuntimeAlert>,
+    last_ai_explanation: Option<AiExplanation>,
     selected_report: Option<usize>,
     status_note: String,
     filter_threats_only: bool,
@@ -130,6 +132,7 @@ impl ShieldApp {
             scan_rx: None,
             last_summary: None,
             last_runtime_alerts: Vec::new(),
+            last_ai_explanation: None,
             selected_report: None,
             status_note: "Ready. Standby uses zero CPU polling.".into(),
             filter_threats_only: false,
@@ -185,6 +188,7 @@ impl ShieldApp {
         self.scanning = true;
         self.selected_report = None;
         self.last_runtime_alerts.clear();
+        self.last_ai_explanation = None;
         self.status_note = format!("Scanning {}...", path.display());
         self.open_loading_popup(
             "Analizando archivo o carpeta...",
@@ -353,6 +357,7 @@ impl ShieldApp {
             return;
         }
         self.scanning = true;
+        self.last_ai_explanation = None;
         self.status_note = format!("Checking URL {trimmed}...");
         self.open_loading_popup(
             "Analizando enlace...",
@@ -399,6 +404,7 @@ impl ShieldApp {
         self.scanning = true;
         self.selected_report = None;
         self.last_runtime_alerts.clear();
+        self.last_ai_explanation = None;
         self.status_note = "Running quick scan of processes, active services, and startup...".into();
         self.open_loading_popup(
             "Escaneo rapido del equipo y servicios...",
@@ -425,6 +431,37 @@ impl ShieldApp {
             }
             let report = run_quick_system_scan(&engine, vault.as_ref(), true);
             let _ = tx.send(ScanMessage::QuickScanFinished(report));
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn start_ai_explain(
+        &mut self,
+        ctx: &egui::Context,
+        target_kind: &'static str,
+        report_json: serde_json::Value,
+    ) {
+        if self.scanning || self.syncing_intel {
+            return;
+        }
+        self.scanning = true;
+        self.status_note = "Running AI triage explanation (no binaries uploaded)...".into();
+        self.open_loading_popup(
+            "Analizando hallazgos con IA...",
+            target_kind,
+            "Evaluando falsos positivos, MITRE ATT&CK y acciones recomendadas.",
+        );
+
+        let (tx, rx) = mpsc::channel();
+        self.scan_rx = Some(rx);
+        let vault_dir = self.vault.as_ref().map(|v| v.root_dir().to_path_buf());
+        let offline = !self.live_intel;
+        let repaint_ctx = ctx.clone();
+
+        std::thread::spawn(move || {
+            let keys = IntelKeysConfig::load(vault_dir.as_deref());
+            let exp = explain_report(&keys, target_kind, &report_json, offline);
+            let _ = tx.send(ScanMessage::ExplainFinished(exp));
             repaint_ctx.request_repaint();
         });
     }
@@ -574,6 +611,19 @@ impl ShieldApp {
                         reports: qrep.binary_reports,
                     });
                     self.refresh_vault_state();
+                }
+                ScanMessage::ExplainFinished(exp) => {
+                    self.status_note = format!(
+                        "AI Triage ({}) — FP: {} | {}",
+                        exp.backend, exp.false_positive_likelihood, exp.risk_assessment
+                    );
+                    self.finish_popup(
+                        Verdict::Clean,
+                        format!("IA Triage · {}", exp.backend),
+                        &exp.risk_assessment,
+                        &exp.reasoning,
+                    );
+                    self.last_ai_explanation = Some(exp);
                 }
             }
         }
@@ -840,6 +890,8 @@ impl ShieldApp {
 
         ui.add_space(14.0);
 
+        let mut ai_explain_req: Option<(&'static str, serde_json::Value)> = None;
+
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
@@ -850,6 +902,43 @@ impl ShieldApp {
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.checkbox(&mut self.filter_threats_only, "Detections only");
+                    if (self.last_summary.is_some() || self.last_url_report.is_some())
+                        && ui
+                            .add_enabled(
+                                !self.scanning && !self.syncing_intel,
+                                egui::Button::new(
+                                    RichText::new("Explain with AI")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(TEXT_PRIMARY),
+                                )
+                                .fill(PASTEL_BLUE_BG)
+                                .stroke(Stroke::new(1.0, BORDER_LIGHT))
+                                .corner_radius(CornerRadius::same(6)),
+                            )
+                            .clicked()
+                    {
+                        if let Some(sel) = self.selected_report
+                            && let Some(ref s) = self.last_summary
+                            && let Some(rep) = s.reports.get(sel)
+                            && let Ok(val) = serde_json::to_value(rep)
+                        {
+                            ai_explain_req = Some(("file", val));
+                        } else if let Some(ref s) = self.last_summary {
+                            let val = serde_json::json!({
+                                "path": s.root,
+                                "malicious_count": s.malicious_count,
+                                "suspicious_count": s.suspicious_count,
+                                "runtime_alerts": self.last_runtime_alerts,
+                                "binary_reports": s.reports.iter().filter(|r| matches!(r.verdict, Verdict::Malicious | Verdict::Suspicious)).take(10).collect::<Vec<_>>(),
+                            });
+                            ai_explain_req = Some(("scan-summary", val));
+                        } else if let Some(ref u) = self.last_url_report
+                            && let Ok(val) = serde_json::to_value(u)
+                        {
+                            ai_explain_req = Some(("url", val));
+                        }
+                    }
                 });
             });
             ui.add_space(8.0);
@@ -1065,6 +1154,50 @@ impl ShieldApp {
                 }
             }
         });
+
+        if let Some(ref exp) = self.last_ai_explanation {
+            ui.add_space(12.0);
+            card_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("AI Triage Explanation")
+                            .size(13.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    status_pill(ui, &exp.backend, PASTEL_BLUE_BG, PASTEL_BLUE_FG);
+                    status_pill(
+                        ui,
+                        &format!("FP: {}", exp.false_positive_likelihood),
+                        PASTEL_YELLOW_BG,
+                        PASTEL_YELLOW_FG,
+                    );
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(&exp.risk_assessment)
+                        .size(12.5)
+                        .strong()
+                        .color(TEXT_BODY),
+                );
+                ui.label(
+                    RichText::new(&exp.reasoning)
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
+                for act in &exp.recommended_actions {
+                    ui.label(
+                        RichText::new(format!("• {act}"))
+                            .size(11.5)
+                            .color(TEXT_BODY),
+                    );
+                }
+            });
+        }
+
+        if let Some((kind, val)) = ai_explain_req {
+            self.start_ai_explain(ctx, kind, val);
+        }
     }
 
     fn render_monitor_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

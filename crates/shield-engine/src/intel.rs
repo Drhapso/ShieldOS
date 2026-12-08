@@ -373,6 +373,9 @@ pub fn evaluate_url_intel(
         });
     }
 
+    // 1b. Pure-Rust lexical AI (DGA entropy + typosquatting impersonation)
+    findings.extend(crate::ai::analyze_url_ai(&url, &host));
+
     // 2. Local URLhaus / ThreatFox IoC comparison
     for ioc in &local_feed.iocs {
         let ind = ioc.indicator.to_ascii_lowercase();

@@ -4,6 +4,7 @@ use std::path::Path;
 /// Optional API credentials for authenticated Threat Intelligence & Sandbox services.
 /// Public unauthenticated lookups (e.g. OTX, URLhaus/ThreatFox feeds) work without keys.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct IntelKeysConfig {
     pub virustotal_api_key: Option<String>,
     pub abusech_auth_key: Option<String>,
@@ -15,6 +16,10 @@ pub struct IntelKeysConfig {
     pub misp_url: Option<String>,
     pub misp_api_key: Option<String>,
     pub nvd_api_key: Option<String>,
+    pub gemini_api_key: Option<String>,
+    pub openai_api_key: Option<String>,
+    pub ollama_url: Option<String>,
+    pub ollama_model: Option<String>,
 }
 
 impl IntelKeysConfig {
@@ -38,6 +43,10 @@ impl IntelKeysConfig {
         override_env(&mut cfg.misp_url, "SHIELDOS_MISP_URL");
         override_env(&mut cfg.misp_api_key, "SHIELDOS_MISP_API_KEY");
         override_env(&mut cfg.nvd_api_key, "SHIELDOS_NVD_API_KEY");
+        override_env(&mut cfg.gemini_api_key, "SHIELDOS_GEMINI_API_KEY");
+        override_env(&mut cfg.openai_api_key, "SHIELDOS_OPENAI_API_KEY");
+        override_env(&mut cfg.ollama_url, "SHIELDOS_OLLAMA_URL");
+        override_env(&mut cfg.ollama_model, "SHIELDOS_OLLAMA_MODEL");
         cfg
     }
 }

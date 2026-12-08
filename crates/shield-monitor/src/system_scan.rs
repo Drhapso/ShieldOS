@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use shield_engine::scanner::modified_nanos;
 use shield_engine::{
-    ENGINE_VERSION, Finding, ScanEngine, ScanReport, Verdict, inspect_runtime_cmdline,
+    ENGINE_VERSION, Finding, ScanEngine, ScanReport, Verdict, analyze_cmdline_with_ai,
 };
 use shield_vault::ShieldVault;
 use std::collections::{BTreeMap, HashSet};
@@ -341,7 +341,7 @@ pub fn run_quick_system_scan(
 
     for svc in &services {
         let findings =
-            inspect_runtime_cmdline(&svc.service_name, &svc.binary_cmdline, svc.exe_path.as_deref());
+            analyze_cmdline_with_ai(&svc.service_name, &svc.binary_cmdline, svc.exe_path.as_deref());
         if !findings.is_empty() {
             runtime_alerts.push(RuntimeAlert {
                 source_kind: "service".into(),
@@ -364,7 +364,7 @@ pub fn run_quick_system_scan(
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        let findings = inspect_runtime_cmdline(
+        let findings = analyze_cmdline_with_ai(
             &proc_info.name,
             &format!("{} {}", proc_info.name, path_str),
             proc_info.exe_path.as_deref(),
@@ -386,7 +386,7 @@ pub fn run_quick_system_scan(
     }
 
     for (name, cmdline, exe_opt) in &startup_entries {
-        let findings = inspect_runtime_cmdline(name, cmdline, exe_opt.as_deref());
+        let findings = analyze_cmdline_with_ai(name, cmdline, exe_opt.as_deref());
         if !findings.is_empty() {
             runtime_alerts.push(RuntimeAlert {
                 source_kind: "startup".into(),
@@ -452,6 +452,44 @@ pub fn run_quick_system_scan(
             }
             binary_reports.push(rep);
         }
+    }
+
+    // Adaptive host behavioral baseline check & learning (reuses PE Authenticode status without extra I/O)
+    if let Some(v) = vault {
+        let signed_by_path: BTreeMap<String, bool> = binary_reports
+            .iter()
+            .map(|r| {
+                let signed = r.pe.as_ref().map(|p| p.has_authenticode_table).unwrap_or(false);
+                (r.path.to_string_lossy().to_ascii_lowercase(), signed)
+            })
+            .collect();
+        let baseline = v.baseline();
+        let mut observations: Vec<(&str, &Path, bool)> = Vec::new();
+        for proc_info in &processes {
+            if let Some(ref exe) = proc_info.exe_path {
+                let p_low = exe.to_string_lossy().to_ascii_lowercase();
+                let signed = signed_by_path.get(&p_low).copied().unwrap_or(false);
+                if let Some(anom) = baseline.assess_anomaly(&proc_info.name, exe, signed) {
+                    if let Some(existing) = runtime_alerts
+                        .iter_mut()
+                        .find(|a| a.source_kind == "process" && a.pid == proc_info.pid)
+                    {
+                        existing.findings.push(anom);
+                    } else {
+                        runtime_alerts.push(RuntimeAlert {
+                            source_kind: "process".into(),
+                            name: proc_info.name.clone(),
+                            pid: proc_info.pid,
+                            command_line: exe.display().to_string(),
+                            findings: vec![anom],
+                        });
+                    }
+                } else {
+                    observations.push((proc_info.name.as_str(), exe.as_path(), signed));
+                }
+            }
+        }
+        let _ = baseline.record_batch(&observations);
     }
 
     // Count critical runtime alerts (e.g., miner cmdlines) toward threat totals if not already flagged.
