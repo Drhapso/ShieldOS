@@ -2,14 +2,15 @@
   <img src="crates/shield-gui/assets/shieldos.png" alt="ShieldOS Logo" width="110" />
   <h1>ShieldOS</h1>
   <p>
-    <strong>Escáner antimalware de huella ultrabaja para Windows: 0% CPU en standby, análisis de procesos/criptominers, escudo de portapapeles en segundo plano y correlación con 14 plataformas de Threat Intelligence.</strong>
+    <strong>Escáner antimalware de huella ultrabaja para Windows: 0% CPU en standby, IA integrada en Rust, análisis de procesos/criptominers, escudo de portapapeles en segundo plano y correlación con 14 plataformas de Threat Intelligence.</strong>
   </p>
 
   <p>
     <img src="https://img.shields.io/badge/Rust-Edition%202024-111111?style=flat-square&logo=rust" alt="Rust Edition 2024" />
     <img src="https://img.shields.io/badge/Platform-Windows%20x64-111111?style=flat-square&logo=windows" alt="Windows x64" />
     <img src="https://img.shields.io/badge/Idle%20CPU-0%25%20Standby-2E7D32?style=flat-square" alt="0% Idle CPU" />
-    <img src="https://img.shields.io/badge/CLI%20RAM-~6.3%20MB-1565C0?style=flat-square" alt="~6.3 MB Working Set" />
+    <img src="https://img.shields.io/badge/CLI%20RAM-~5.9%20MB-1565C0?style=flat-square" alt="~5.9 MB Working Set" />
+    <img src="https://img.shields.io/badge/AI%20Engine-ML%20%2B%20LLM%20Triage-111111?style=flat-square" alt="Embedded ML + LLM Triage" />
     <img src="https://img.shields.io/badge/Threat%20Intel-14%20Fuentes-6A1B9A?style=flat-square" alt="14 Threat Intel Sources" />
     <img src="https://img.shields.io/badge/License-MIT-444444?style=flat-square" alt="MIT License" />
   </p>
@@ -31,10 +32,11 @@ La mayoría de soluciones de seguridad obligan a elegir entre **antivirus pesado
 
 **ShieldOS** está construido desde cero en **Rust** sobre APIs nativas de Windows (`Win32` + `WinHTTP`) para ofrecer protección activa con consumo mínimo:
 
-- **Binarios compactos y nativos**: `shieldos.exe` (`2.80 MB`), `shieldos-service.exe` (`2.21 MB`) y `shieldos-gui.exe` (`8.03 MB`).
-- **Memoria mínima en ejecución**: `~6.33 MB` de *Working Set* en ejecución CLI (`shieldos status`).
+- **Binarios compactos y nativos**: `shieldos.exe` (`2.95 MB`), `shieldos-service.exe` (`2.24 MB`) y `shieldos-gui.exe` (`8.18 MB`).
+- **Memoria mínima en ejecución**: `~5.85–5.93 MB` de *Working Set* en ejecución CLI (`shieldos status`).
 - **0% CPU en standby**: bloqueo por eventos del kernel Win32 (`OVERLAPPED` + `WaitForMultipleObjects` + `AddClipboardFormatListener`), sin bucles de sondeo (*polling*) ni hilos ociosos consumiendo batería.
-- **Privacidad por diseño**: los archivos locales **nunca se suben** a la nube; solo se consultan hashes SHA-256 e IoCs extraídos frente a bases de datos públicas.
+- **IA sin runtimes pesados**: clasificadores ML/léxicos compilados en Rust puro (0 MB extra en reposo) más triaje explicable bajo demanda.
+- **Privacidad por diseño**: los archivos locales **nunca se suben** a la nube; solo se consultan hashes SHA-256, IoCs o telemetría JSON resumida.
 
 ---
 
@@ -47,23 +49,31 @@ Audita en un solo barrido el estado vivo del sistema Windows para detectar **mal
 - **Doble validación automática**: cada binario único encontrado pasa por el motor heurístico + reglas y por la capa `shield-intel` con mapeo **MITRE ATT&CK `T1496` (*Resource Hijacking*)**.
 
 ### 2. Escudo en Segundo Plano y Escaneo de Portapapeles (`shieldos-service`)
-Un servicio ligero (`2.21 MB`) configurable para arrancar automáticamente al iniciar sesión en Windows (`shieldos service enable`):
+Un servicio ligero (`2.24 MB`) configurable para arrancar automáticamente al iniciar sesión en Windows (`shieldos service enable`):
 - **Monitor de archivos en 0% CPU standby** mediante `ReadDirectoryChangesW` con *debounce* de `350 ms` y prioridad `BELOW_NORMAL_PRIORITY_CLASS`.
-- **Captura automática del portapapeles (`AddClipboardFormatListener`)**: cada vez que copias una URL (`http://` / `https://`), la analiza al instante contra heurísticas y bases de datos como **URLhaus**, **ThreatFox**, **AlienVault OTX**, **VirusTotal** y **MISP**.
+- **Captura automática del portapapeles (`AddClipboardFormatListener`)**: cada vez que copias una URL (`http://` / `https://`), la analiza al instante contra clasificadores léxicos/DGA, heurísticas y bases de datos como **URLhaus**, **ThreatFox**, **AlienVault OTX**, **VirusTotal** y **MISP**.
 - **Ventana emergente animada no bloqueante**: muestra animación de carga en la esquina inferior derecha mientras coteja los repositorios y despliega el veredicto final con puntuación de **fiabilidad (`0–100`)**.
 
-### 3. Motor Streaming de Baja Huella (`shield-engine`)
-- **Consumo constante de RAM**: cálculo de `SHA-256` y entropía de Shannon en bloques fijos de `64 KiB` sin cargar archivos completos en memoria.
-- **Emparejamiento Aho-Corasick multi-patrón**: reglas ASCII, *case-insensitive*, UTF-16LE y secuencias hexadecimales (`rules/default_rules.json`), enmascaradas con XOR `0x5A` en tiempo de compilación (`build.rs`) para evitar autodetección en disco y falsos positivos de otros AV.
-- **Inspección estructural PE32/PE32+ (`goblin`)**: detecta secciones `RWX`, alta entropía empaquetada, presencia de firma Authenticode e imports sospechosos (inyección de procesos `T1055`, evasión de depuradores `T1622`, persistencia `T1543.003`).
+### 3. Inteligencia Artificial Integrada (`shield-engine` + `shield-vault` + `shield-intel`)
+Diseñada para cero dependencias externas y consumo mínimo (`0 MB` extra en standby):
+- **Clasificador ML de PE sin firma (`AI-PE-ML-001`)**: modelo logístico en Rust puro (`PeMlClassifierDetector`) sobre entropía, secciones `RWX`, firma Authenticode y clústeres de APIs de `PeSummary`.
+- **Anti-Phishing y detección de DGA (`AI-URL-DGA-001` / `AI-URL-TYPO-002`)**: analiza entropía léxica de subdominios, secuencias de consonantes, *homoglyphs* y distancia de edición frente a marcas suplantadas sin penalizar dominios oficiales.
+- **Desofuscación semántica de scripts (`AI-CMD-OBF-001` / `AI-SCRIPT-INTENT-001`)**: limpia escapes (`^`), decodifica PowerShell Base64 UTF-16LE (`-EncodedCommand`) y evalúa intención maliciosa encadenada en `quick-scan`.
+- **Línea Base Conductual Adaptativa (`AI-BEHAVIOR-ANOM-001` / `002`)**: tabla `behavior_baseline` persistente en `redb` (`BaselineStore`) que aprende rutas habituales del host y alerta si un binario crítico de Windows (`svchost.exe`, `lsass.exe`, etc.) o proceso conocido ejecuta sin firma desde rutas volátiles.
+- **Copiloto de Triaje Explicable (`shieldos explain` / botón *Explain with AI*)**: analiza el JSON resumido (sin subir archivos binarios) vía **Gemini**, **OpenAI** u **Ollama local**, o mediante el analista determinista integrado (`local-ai-analyst`) en modo offline, estimando probabilidad de falso positivo y acciones recomendadas.
 
-### 4. Caché ACID y Cuarentena Cifrada (`shield-vault`)
-- **Caché embebida `redb`**: indexada por ruta, tamaño, marca temporal (`mtime_ns`), versión de motor y versión de reglas para omitir archivos limpios sin cambios.
+### 4. Motor Streaming de Baja Huella (`shield-engine`)
+- **Consumo constante de RAM**: cálculo de `SHA-256` y entropía de Shannon en bloques fijos de `64 KiB` sin cargar archivos completos en memoria.
+- **Emparejamiento Aho-Corasick multi-patrón**: reglas ASCII, *case-insensitive*, UTF-16LE y secuencias hexadecimales (`rules/default_rules.json`), enmascaradas con XOR `0x5A` en tiempo de compilación (`build.rs`) y en `detector.rs` para evitar autodetección en disco y falsos positivos.
+- **Inspección estructural PE32/PE32+ (`goblin`)**: detecta secciones `RWX`, alta entropía empaquetada, presencia de firma Authenticode e imports sospechosos (`T1055`, `T1622`, `T1543.003`).
+
+### 5. Bóveda ACID y Cuarentena Cifrada (`shield-vault`)
+- **Caché embebida `redb` + Baseline Conductual**: indexada por ruta, tamaño, marca temporal (`mtime_ns`), versión de motor y versión de reglas para omitir archivos limpios sin cambios.
 - **Cuarentena cifrada con `ChaCha20-Poly1305`**: aísla amenazas en bloques autenticados (`*.qtn`) permitiendo restauración segura o purga irreversible bajo confirmación explícita (`--yes`).
 
-### 5. Dual Frontend: CLI AI-Native + GUI Minimalista
+### 6. Dual Frontend: CLI AI-Native + GUI Minimalista
 - **CLI (`shieldos`)**: salida **JSON estructurada por defecto** para automatización e integración con agentes, o modo legible (`--human`), con `--dry-run`, `--yes` para acciones destructivas y código de salida `3` cuando hay detecciones.
-- **GUI (`shieldos-gui`)**: interfaz monocroma cálida en `eframe`/`egui` (`#F7F6F3` / `#FFFFFF`), repintado reactivo sin consumo en reposo y acceso a escaneo local, escaneo rápido de equipo/servicios, analizador de URLs, monitoreo vivo, cuarentena y catálogo de Threat Intel.
+- **GUI (`shieldos-gui`)**: interfaz monocroma cálida en `eframe`/`egui` (`#F7F6F3` / `#FFFFFF`), repintado reactivo sin consumo en reposo y acceso a escaneo local, escaneo rápido de equipo/servicios, analizador de URLs, monitoreo vivo, bóveda/cuarentena y panel **AI Triage Explanation**.
 
 ---
 
@@ -74,9 +84,10 @@ Un servicio ligero (`2.21 MB`) configurable para arrancar automáticamente al in
 | Característica | **ShieldOS** | **Microsoft Defender** | **ClamAV (`clamscan`)** | **VirusTotal CLI / Web** | **YARA CLI** | **Sandboxes Cloud** *(ANY.RUN / Hybrid)* |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Lenguaje / Runtime** | **Rust nativo (sin VM/GC)** | C/C++ (driver kernel) | C (demonio `clamd`) | Go / Web API | C | VMs remotas en la nube |
-| **Huella típica en reposo / CLI** | **0% CPU standby · ~6.3 MB RAM** | Servicio kernel siempre residente | Carga alta de firmas en RAM | Solo bajo demanda (HTTP) | Solo bajo demanda | Infraestructura remota |
-| **Privacidad (sin subir archivos)** | **Sí (solo hashes SHA-256 e IoCs)** | Telemetría configurable | **Sí (100% local)** | No al analizar archivos nuevos | **Sí (100% local)** | No (sube muestras) |
-| **CLI estructurada (JSON) + GUI** | **Ambos incluidos (`2.8` / `8.0 MB`)** | PowerShell + GUI Windows | CLI únicamente | CLI JSON / Web UI | CLI únicamente | Web UI / API |
+| **Huella típica en reposo / CLI** | **0% CPU standby · ~5.9 MB RAM** | Servicio kernel siempre residente | Carga alta de firmas en RAM | Solo bajo demanda (HTTP) | Solo bajo demanda | Infraestructura remota |
+| **Privacidad (sin subir archivos)** | **Sí (hashes/IoCs/JSON resumido)** | Telemetría configurable | **Sí (100% local)** | No al analizar archivos nuevos | **Sí (100% local)** | No (sube muestras) |
+| **CLI estructurada (JSON) + GUI** | **Ambos incluidos (`2.95` / `8.18 MB`)** | PowerShell + GUI Windows | CLI únicamente | CLI JSON / Web UI | CLI únicamente | Web UI / API |
+| **IA embebida + Triaje explicable** | **Sí (ML PE + DGA + Baseline + LLM)** | ML propietario en la nube | No (firmas clásicas) | IA resumida en plataforma web | No | Solo análisis cloud |
 | **Escaneo de procesos + servicios + mineros** | **Sí (`quick-scan`, MITRE `T1496`)** | Sí (protección residente) | Limitado a memoria básica | No (hash/archivo/URL) | Escaneo manual de PID | Solo en VM remota |
 | **Escudo de portapapeles (URLs en vivo)** | **Sí (`shieldos-service` + popup)** | SmartScreen en navegador | No | Extensión de navegador | No | No |
 | **Correlación multi-fuente (14 plataformas)** | **Sí (local + APIs + MITRE/CVE)** | Nube propia Microsoft | Base de firmas ClamAV | Motores AV (~70) | Solo tus reglas `.yar` | Informe del propio sandbox |
@@ -92,12 +103,13 @@ flowchart LR
     U --> GUI["shieldos-gui (egui minimalista)"]
     U --> SVC["shieldos-service (Clipboard + Watcher)"]
 
-    CLI & GUI & SVC --> ENG["shield-engine (64 KiB Streaming + PE + Reglas XOR)"]
+    CLI & GUI & SVC --> ENG["shield-engine (64 KiB + PE ML + URL DGA + Desofuscación)"]
     CLI & GUI & SVC --> MON["shield-monitor (ReadDirectoryChangesW + QuickScan Win32)"]
 
-    ENG --> VLT["shield-vault (Caché redb + Cuarentena ChaCha20-Poly1305)"]
-    ENG --> INT["shield-intel (WinHTTP + TTL 24h redb)"]
+    ENG --> VLT["shield-vault (Caché redb + Baseline + ChaCha20-Poly1305)"]
+    ENG --> INT["shield-intel (14 Repositorios + AI Triage Gemini/OpenAI/Ollama)"]
     MON --> ENG
+    MON --> VLT
 
     INT --> TI["14 Plataformas: MalwareBazaar, VT, OTX, URLhaus, ThreatFox, Triage, MITRE, CVE"]
 ```
@@ -115,7 +127,7 @@ Todo archivo, enlace o binario analizado por ShieldOS se contrasta con su feed l
 | **Threat Intelligence** | **AlienVault OTX**, **MISP**, **URLhaus**, **ThreatFox** | Validación de URLs en portapapeles, dominios, IPs y falsos positivos |
 | **Contexto TTP y Vulnerabilidades** | **MITRE ATT&CK**, **CVE / NVD** | Etiquetado automático de técnicas (`T1496`, `T1055`, `T1622`, `T1059.001`) |
 
-> Las consultas públicas a feeds abiertos (`URLhaus`, `ThreatFox`, `AlienVault OTX` y catálogo local) funcionan sin API key. Para ampliar cobertura con **VirusTotal**, **Hybrid Analysis**, **ANY.RUN**, **Joe Sandbox**, **Triage** o **MISP**, configura tus claves en `<vault_dir>/intel_keys.json` o mediante variables de entorno (`SHIELDOS_VT_API_KEY`, `SHIELDOS_ABUSECH_KEY`, `SHIELDOS_OTX_API_KEY`, `SHIELDOS_HA_API_KEY`, `SHIELDOS_ANYRUN_API_KEY`, `SHIELDOS_JOE_API_KEY`, `SHIELDOS_TRIAGE_API_KEY`, `SHIELDOS_MISP_URL`, `SHIELDOS_MISP_API_KEY`, `SHIELDOS_NVD_API_KEY`).
+> Las consultas públicas a feeds abiertos (`URLhaus`, `ThreatFox`, `AlienVault OTX` y catálogo local) y el analista IA offline (`local-ai-analyst`) funcionan sin API key. Para ampliar cobertura con **VirusTotal**, **Hybrid Analysis**, **ANY.RUN**, **Joe Sandbox**, **Triage**, **MISP** o habilitar triaje LLM externo/local (**Gemini**, **OpenAI**, **Ollama**), configura `<vault_dir>/intel_keys.json` o variables de entorno (`SHIELDOS_VT_API_KEY`, `SHIELDOS_ABUSECH_KEY`, `SHIELDOS_OTX_API_KEY`, `SHIELDOS_HA_API_KEY`, `SHIELDOS_ANYRUN_API_KEY`, `SHIELDOS_JOE_API_KEY`, `SHIELDOS_TRIAGE_API_KEY`, `SHIELDOS_MISP_URL`, `SHIELDOS_MISP_API_KEY`, `SHIELDOS_NVD_API_KEY`, `SHIELDOS_GEMINI_API_KEY`, `SHIELDOS_OPENAI_API_KEY`, `SHIELDOS_OLLAMA_URL`, `SHIELDOS_OLLAMA_MODEL`).
 
 ---
 
@@ -144,8 +156,13 @@ cargo build --release --workspace
 # Escanear una carpeta o archivo con reglas locales y Threat Intel
 .\target\release\shieldos.exe scan --path C:\Ruta\Objetivo --online --human
 
-# Analizar una URL sospechosa (mismo motor que el escudo del portapapeles)
+# Analizar una URL sospechosa (clasificador DGA/phishing + repositorios)
 .\target\release\shieldos.exe scan-url --url https://ejemplo.com --human
+
+# Triaje explicable con IA integrada (archivo, URL o quick-scan; nunca sube binarios)
+.\target\release\shieldos.exe explain --file .\target\release\shieldos.exe --human
+.\target\release\shieldos.exe explain --url https://paypa1-verify.com/login --offline --human
+.\target\release\shieldos.exe explain --quick-scan --offline --human
 
 # Activar servicio en segundo plano al iniciar Windows (watcher + portapapeles)
 .\target\release\shieldos.exe service enable --watch-dir C:\Users\TuUsuario\Downloads --yes --human
