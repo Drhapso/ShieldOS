@@ -1,0 +1,174 @@
+{
+  "version": "1.0.0",
+  "updated_at": "2026-12-08",
+  "hashes": [
+    {
+      "sha256": "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f",
+      "source": "virus_total",
+      "family": "EICAR-Test-File",
+      "confidence": 100,
+      "detection_ratio": "65/70",
+      "mitre_ttps": ["T1204"],
+      "cves": [],
+      "reference_url": "https://www.virustotal.com/gui/file/275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
+    },
+    {
+      "sha256": "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f",
+      "source": "malware_bazaar",
+      "family": "EICAR-Test-Signature",
+      "confidence": 100,
+      "detection_ratio": "confirmed",
+      "mitre_ttps": ["T1204"],
+      "cves": [],
+      "reference_url": "https://bazaar.abuse.ch/sample/275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f/"
+    }
+  ],
+  "iocs": [
+    {
+      "indicator": "amtso.org/check-desktop-malicious-file",
+      "kind": "url",
+      "source": "urlhaus",
+      "family": "Test-Payload-Check",
+      "confidence": 75,
+      "reference_url": "https://urlhaus.abuse.ch/"
+    },
+    {
+      "indicator": "eicar.org/download/eicar.com",
+      "kind": "url",
+      "source": "threat_fox",
+      "family": "EICAR-Distribution-Test",
+      "confidence": 90,
+      "reference_url": "https://threatfox.abuse.ch/"
+    },
+    {
+      "indicator": "pool.minexmr.com",
+      "kind": "domain",
+      "source": "threat_fox",
+      "family": "Cryptominer-Pool",
+      "confidence": 85,
+      "reference_url": "https://threatfox.abuse.ch/"
+    },
+    {
+      "indicator": "pool.supportxmr.com",
+      "kind": "domain",
+      "source": "threat_fox",
+      "family": "Cryptominer-Pool",
+      "confidence": 85,
+      "reference_url": "https://threatfox.abuse.ch/"
+    },
+    {
+      "indicator": "xmr.nanopool.org",
+      "kind": "domain",
+      "source": "threat_fox",
+      "family": "Cryptominer-Pool",
+      "confidence": 80,
+      "reference_url": "https://threatfox.abuse.ch/"
+    }
+  ],
+  "rule_to_mitre": {
+    "SIG-EICAR-001": [
+      { "id": "T1204.002", "name": "User Execution: Malicious File", "tactic": "Execution" }
+    ],
+    "SIG-PS-ENCODED-002": [
+      { "id": "T1059.001", "name": "Command and Scripting Interpreter: PowerShell", "tactic": "Execution" },
+      { "id": "T1027", "name": "Obfuscated Files or Information", "tactic": "Defense Evasion" }
+    ],
+    "SIG-PS-IEX-DOWNLOAD-003": [
+      { "id": "T1059.001", "name": "Command and Scripting Interpreter: PowerShell", "tactic": "Execution" },
+      { "id": "T1105", "name": "Ingress Tool Transfer", "tactic": "Command and Control" }
+    ],
+    "SIG-PS-AMSI-BYPASS-004": [
+      { "id": "T1562.001", "name": "Impair Defenses: Disable or Modify Tools", "tactic": "Defense Evasion" }
+    ],
+    "SIG-RANSOM-VSS-005": [
+      { "id": "T1490", "name": "Inhibit System Recovery", "tactic": "Impact" }
+    ],
+    "SIG-RANSOM-WBADMIN-006": [
+      { "id": "T1490", "name": "Inhibit System Recovery", "tactic": "Impact" }
+    ],
+    "SIG-CRED-LSASS-007": [
+      { "id": "T1003.001", "name": "OS Credential Dumping: LSASS Memory", "tactic": "Credential Access" }
+    ],
+    "SIG-PERSIST-SCHTASKS-008": [
+      { "id": "T1053.005", "name": "Scheduled Task/Job: Scheduled Task", "tactic": "Persistence" }
+    ],
+    "SIG-LOLBIN-CERTUTIL-009": [
+      { "id": "T1105", "name": "Ingress Tool Transfer", "tactic": "Command and Control" },
+      { "id": "T1140", "name": "Deobfuscate/Decode Files or Information", "tactic": "Defense Evasion" }
+    ],
+    "SIG-LOLBIN-MSHTA-010": [
+      { "id": "T1218.005", "name": "System Binary Proxy Execution: Mshta", "tactic": "Defense Evasion" }
+    ],
+    "HEUR-PE-RWX-001": [
+      { "id": "T1027.002", "name": "Software Packing", "tactic": "Defense Evasion" }
+    ],
+    "HEUR-PE-PACKED-002": [
+      { "id": "T1027.002", "name": "Software Packing", "tactic": "Defense Evasion" }
+    ],
+    "HEUR-API-INJECT-003": [
+      { "id": "T1055", "name": "Process Injection", "tactic": "Defense Evasion / Privilege Escalation" }
+    ],
+    "HEUR-API-CRED-004": [
+      { "id": "T1003", "name": "OS Credential Dumping", "tactic": "Credential Access" }
+    ],
+    "HEUR-API-EVASION-005": [
+      { "id": "T1622", "name": "Debugger Evasion", "tactic": "Defense Evasion" }
+    ],
+    "HEUR-API-PERSIST-006": [
+      { "id": "T1543.003", "name": "Create or Modify System Process: Windows Service", "tactic": "Persistence" }
+    ],
+    "HEUR-MASQ-001": [
+      { "id": "T1036.007", "name": "Masquerading: Double File Extension", "tactic": "Defense Evasion" }
+    ],
+    "HEUR-SCRIPT-001": [
+      { "id": "T1027", "name": "Obfuscated Files or Information", "tactic": "Defense Evasion" }
+    ],
+    "SIG-MINER-STRATUM-011": [
+      { "id": "T1496", "name": "Resource Hijacking", "tactic": "Impact" }
+    ],
+    "SIG-MINER-STRATUM-SSL-012": [
+      { "id": "T1496", "name": "Resource Hijacking", "tactic": "Impact" }
+    ],
+    "SIG-MINER-XMRIG-013": [
+      { "id": "T1496", "name": "Resource Hijacking", "tactic": "Impact" }
+    ],
+    "SIG-MINER-ALGO-014": [
+      { "id": "T1496", "name": "Resource Hijacking", "tactic": "Impact" }
+    ],
+    "SIG-MINER-POOL-015": [
+      { "id": "T1496", "name": "Resource Hijacking", "tactic": "Impact" }
+    ],
+    "SIG-MINER-POOL-016": [
+      { "id": "T1496", "name": "Resource Hijacking", "tactic": "Impact" }
+    ],
+    "HEUR-MINER-CMD-001": [
+      { "id": "T1496", "name": "Resource Hijacking", "tactic": "Impact" }
+    ]
+  },
+  "cve_indicators": [
+    {
+      "pattern": "mshta",
+      "cve_id": "CVE-2021-40444",
+      "summary": "MSHTML / MSHTA remote code execution vector frequently abused in malicious scripts.",
+      "severity": "high"
+    },
+    {
+      "pattern": "ms-msdt",
+      "cve_id": "CVE-2022-30190",
+      "summary": "Follina MSDT support diagnostic protocol abuse for arbitrary PowerShell execution.",
+      "severity": "critical"
+    },
+    {
+      "pattern": "equation.3",
+      "cve_id": "CVE-2017-11882",
+      "summary": "Microsoft Office Equation Editor memory corruption indicator.",
+      "severity": "critical"
+    },
+    {
+      "pattern": "search-ms:",
+      "cve_id": "CVE-2023-36884",
+      "summary": "Windows Search / Office HTML/LNK remote content execution pattern.",
+      "severity": "high"
+    }
+  ]
+}

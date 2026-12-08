@@ -1,0 +1,1697 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea,
+    Stroke, Vec2,
+};
+use shield_engine::scanner::modified_nanos;
+use shield_engine::{
+    DirectoryScanSummary, ENGINE_VERSION, MatchStatus, RuleSet, ScanEngine, ScanOptions,
+    ScanReport, ThreatIntelProvider, UrlScanReport, Verdict, evaluate_url_intel,
+};
+use shield_intel::{
+    CompositeIntelProvider, IntelKeysConfig, SyncSummary, WinHttpClient,
+    load_local_feed_for_vault, sync_public_feeds,
+};
+use shield_monitor::{
+    MonitorConfig, MonitorEvent, MonitorHandle, QuickScanReport, RuntimeAlert, ServiceLogEvent,
+    install_startup_entry, is_service_running, query_startup_entry, read_service_events,
+    remove_startup_entry, run_quick_system_scan, sample_process_memory, set_below_normal_priority,
+    signal_running_service_stop, start_monitor,
+};
+use shield_vault::{QuarantineEntry, ShieldVault};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+// Warm Monochrome + Muted Pastel Tokens (minimalist-ui)
+const BG_CANVAS: Color32 = Color32::from_rgb(247, 246, 243); // #F7F6F3
+const BG_CARD: Color32 = Color32::WHITE; // #FFFFFF
+const BG_SUBTLE: Color32 = Color32::from_rgb(249, 249, 248); // #F9F9F8
+const BORDER_LIGHT: Color32 = Color32::from_rgb(234, 234, 234); // #EAEAEA
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(17, 17, 17); // #111111
+const TEXT_BODY: Color32 = Color32::from_rgb(47, 52, 55); // #2F3437
+const TEXT_MUTED: Color32 = Color32::from_rgb(120, 119, 116); // #787774
+
+const PASTEL_GREEN_BG: Color32 = Color32::from_rgb(237, 243, 236); // #EDF3EC
+const PASTEL_GREEN_FG: Color32 = Color32::from_rgb(52, 101, 56); // #346538
+const PASTEL_YELLOW_BG: Color32 = Color32::from_rgb(251, 243, 219); // #FBF3DB
+const PASTEL_YELLOW_FG: Color32 = Color32::from_rgb(149, 100, 0); // #956400
+const PASTEL_RED_BG: Color32 = Color32::from_rgb(253, 235, 236); // #FDEBEC
+const PASTEL_RED_FG: Color32 = Color32::from_rgb(159, 47, 45); // #9F2F2D
+const PASTEL_BLUE_BG: Color32 = Color32::from_rgb(225, 243, 254); // #E1F3FE
+const PASTEL_BLUE_FG: Color32 = Color32::from_rgb(31, 108, 159); // #1F6C9F
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Tab {
+    Scan,
+    Monitor,
+    Vault,
+}
+
+enum ScanMessage {
+    Finished(Result<DirectoryScanSummary, String>),
+    SyncFinished(Result<SyncSummary, String>),
+    UrlFinished(UrlScanReport),
+    QuickScanFinished(QuickScanReport),
+}
+
+struct ShieldApp {
+    tab: Tab,
+    engine: Arc<ScanEngine>,
+    vault: Option<ShieldVault>,
+    target_path: String,
+    url_input: String,
+    last_url_report: Option<UrlScanReport>,
+    scanning: bool,
+    syncing_intel: bool,
+    live_intel: bool,
+    scan_rx: Option<Receiver<ScanMessage>>,
+    last_summary: Option<DirectoryScanSummary>,
+    last_runtime_alerts: Vec<RuntimeAlert>,
+    selected_report: Option<usize>,
+    status_note: String,
+    filter_threats_only: bool,
+
+    // Real-time monitor & background startup service state
+    watch_dir_input: String,
+    watch_dirs: Vec<PathBuf>,
+    auto_quarantine: bool,
+    monitor_handle: Option<MonitorHandle>,
+    monitor_events: Arc<Mutex<Vec<MonitorEvent>>>,
+    service_running: bool,
+    startup_registered: bool,
+    service_events: Vec<ServiceLogEvent>,
+
+    // Vault state
+    quarantine_items: Vec<QuarantineEntry>,
+    cache_entries: u64,
+    pending_purge_id: Option<String>,
+
+    // EVA-style bottom-right processing notice popup
+    popup_visible: bool,
+    popup_loading: bool,
+    popup_verdict: Option<Verdict>,
+    popup_title: String,
+    popup_message: String,
+    popup_guidance: String,
+    popup_started_at: Instant,
+    popup_dismiss_at: Option<Instant>,
+}
+
+impl ShieldApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        configure_minimalist_visuals(&cc.egui_ctx);
+        let _ = set_below_normal_priority();
+
+        let vault = ShieldVault::open_default().ok();
+        let mut engine = ScanEngine::with_defaults().expect("built-in engine rules valid");
+        if let Some(ref v) = vault {
+            engine.set_local_intel(load_local_feed_for_vault(v.root_dir()));
+        }
+        let engine = Arc::new(engine);
+
+        let default_target = std::env::var_os("USERPROFILE")
+            .map(|p| PathBuf::from(p).join("Downloads"))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("C:\\")));
+
+        let mut app = Self {
+            tab: Tab::Scan,
+            engine,
+            vault,
+            target_path: default_target.display().to_string(),
+            url_input: String::new(),
+            last_url_report: None,
+            scanning: false,
+            syncing_intel: false,
+            live_intel: true,
+            scan_rx: None,
+            last_summary: None,
+            last_runtime_alerts: Vec::new(),
+            selected_report: None,
+            status_note: "Ready. Standby uses zero CPU polling.".into(),
+            filter_threats_only: false,
+            watch_dir_input: default_target.display().to_string(),
+            watch_dirs: vec![default_target],
+            auto_quarantine: false,
+            monitor_handle: None,
+            monitor_events: Arc::new(Mutex::new(Vec::new())),
+            service_running: is_service_running(),
+            startup_registered: query_startup_entry().is_some(),
+            service_events: Vec::new(),
+            quarantine_items: Vec::new(),
+            cache_entries: 0,
+            pending_purge_id: None,
+            popup_visible: false,
+            popup_loading: false,
+            popup_verdict: None,
+            popup_title: String::new(),
+            popup_message: String::new(),
+            popup_guidance: String::new(),
+            popup_started_at: Instant::now(),
+            popup_dismiss_at: None,
+        };
+        app.refresh_vault_state();
+        app.refresh_service_state();
+        app
+    }
+
+    fn refresh_service_state(&mut self) {
+        self.service_running = is_service_running();
+        self.startup_registered = query_startup_entry().is_some();
+        if let Some(ref vault) = self.vault {
+            self.service_events = read_service_events(vault.root_dir(), 40);
+        }
+    }
+
+    fn refresh_vault_state(&mut self) {
+        if let Some(ref vault) = self.vault {
+            self.quarantine_items = vault.quarantine().list_entries().unwrap_or_default();
+            self.cache_entries = vault.cache().stats().map(|s| s.entry_count).unwrap_or(0);
+        }
+    }
+
+    fn start_scan(&mut self, ctx: &egui::Context, path: PathBuf, no_cache: bool) {
+        if self.scanning {
+            return;
+        }
+        if !path.exists() {
+            self.status_note = format!("Target does not exist: {}", path.display());
+            return;
+        }
+
+        self.scanning = true;
+        self.selected_report = None;
+        self.last_runtime_alerts.clear();
+        self.status_note = format!("Scanning {}...", path.display());
+        self.open_loading_popup(
+            "Analizando archivo o carpeta...",
+            &path.display().to_string(),
+            "SHA-256 streaming, heuristica PE, reglas y repositorios (2 hilos).",
+        );
+
+        let (tx, rx) = mpsc::channel();
+        self.scan_rx = Some(rx);
+
+        let vault = self.vault.clone();
+        let live_intel = self.live_intel;
+        let engine = if let Some(ref v) = vault {
+            let mut eng = ScanEngine::new(RuleSet::builtin(), ScanOptions::default())
+                .expect("built-in rules valid");
+            eng.set_local_intel(load_local_feed_for_vault(v.root_dir()));
+            if live_intel {
+                let prov = CompositeIntelProvider::open_lock_free(v.root_dir());
+                eng.set_intel_provider(Arc::new(prov));
+            }
+            Arc::new(eng)
+        } else {
+            Arc::clone(&self.engine)
+        };
+        let repaint_ctx = ctx.clone();
+
+        std::thread::spawn(move || {
+            let result = if path.is_file() {
+                engine
+                    .scan_file(&path)
+                    .map(|rep| {
+                        let clean = usize::from(rep.verdict == Verdict::Clean);
+                        let susp = usize::from(rep.verdict == Verdict::Suspicious);
+                        let mal = usize::from(rep.verdict == Verdict::Malicious);
+                        let skip = usize::from(rep.verdict == Verdict::Skipped);
+                        let bytes = rep.size_bytes;
+                        let dur_ms = rep.scan_duration_us / 1000;
+                        DirectoryScanSummary {
+                            root: path,
+                            files_scanned: 1,
+                            files_skipped: skip,
+                            cache_hits: 0,
+                            clean_count: clean,
+                            suspicious_count: susp,
+                            malicious_count: mal,
+                            total_bytes: bytes,
+                            duration_ms: dur_ms,
+                            reports: vec![rep],
+                        }
+                    })
+                    .map_err(|e| e.to_string())
+            } else {
+                let ignore = vault
+                    .as_ref()
+                    .map(|v| vec![v.root_dir().to_path_buf()])
+                    .unwrap_or_default();
+                let res = engine
+                    .scan_directory_with_hook(&path, &ignore, |p, size, mtime_ns| {
+                        if no_cache {
+                            return None;
+                        }
+                        vault
+                            .as_ref()?
+                            .cache()
+                            .lookup_fresh(p, size, mtime_ns, ENGINE_VERSION, engine.rules_version())
+                            .ok()
+                            .flatten()
+                    })
+                    .map_err(|e| e.to_string());
+
+                if let (Ok(summary), Some(v)) = (&res, &vault) {
+                    for r in &summary.reports {
+                        if !r.cached
+                            && let Ok(meta) = std::fs::metadata(&r.path)
+                        {
+                            let _ = v.cache().record(
+                                r,
+                                modified_nanos(&meta),
+                                ENGINE_VERSION,
+                                engine.rules_version(),
+                            );
+                        }
+                    }
+                }
+                res
+            };
+
+            let _ = tx.send(ScanMessage::Finished(result));
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn toggle_monitor(&mut self, ctx: &egui::Context) {
+        if let Some(handle) = self.monitor_handle.take() {
+            handle.stop();
+            self.status_note = "Real-time monitor stopped.".into();
+            return;
+        }
+
+        let cfg = MonitorConfig {
+            directories: self.watch_dirs.clone(),
+            recursive: true,
+            auto_quarantine: self.auto_quarantine,
+            ..MonitorConfig::default()
+        };
+        let events_sink = Arc::clone(&self.monitor_events);
+        let repaint_ctx = ctx.clone();
+
+        match start_monitor(cfg, Arc::clone(&self.engine), self.vault.clone(), move |ev| {
+            if let Ok(mut guard) = events_sink.lock() {
+                guard.insert(0, ev);
+                if guard.len() > 200 {
+                    guard.truncate(200);
+                }
+            }
+            repaint_ctx.request_repaint();
+        }) {
+            Ok(handle) => {
+                self.monitor_handle = Some(handle);
+                self.status_note = "Standby monitor active (ReadDirectoryChangesW, 0% idle CPU).".into();
+            }
+            Err(e) => {
+                self.status_note = format!("Failed to start monitor: {e}");
+            }
+        }
+    }
+
+    fn sync_intel_feeds(&mut self, ctx: &egui::Context) {
+        if self.scanning || self.syncing_intel {
+            return;
+        }
+        let Some(vault_dir) = self.vault.as_ref().map(|v| v.root_dir().to_path_buf()) else {
+            self.status_note = "Vault unavailable for feed sync.".into();
+            return;
+        };
+        self.syncing_intel = true;
+        self.status_note = "Syncing MalwareBazaar & URLhaus Threat Intelligence feeds...".into();
+        self.open_loading_popup(
+            "Sincronizando Threat Intelligence...",
+            "Descargando feeds CISA KEV / abuse.ch via WinHTTP",
+            "Actualizando catalogo local sin interrumpir el equipo.",
+        );
+
+        let (tx, rx) = mpsc::channel();
+        self.scan_rx = Some(rx);
+        let out_path = CompositeIntelProvider::synced_feed_path(&vault_dir);
+        let repaint_ctx = ctx.clone();
+
+        std::thread::spawn(move || {
+            let client = WinHttpClient::with_timeout_ms(8000);
+            let keys = IntelKeysConfig::load(Some(&vault_dir));
+            let res = sync_public_feeds(&client, &keys, &out_path).map_err(|e| e.to_string());
+            let _ = tx.send(ScanMessage::SyncFinished(res));
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn start_url_scan(&mut self, ctx: &egui::Context, url: String) {
+        let trimmed = url.trim().to_string();
+        let lower = trimmed.to_ascii_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            self.status_note = "URL must start with http:// or https://".into();
+            return;
+        }
+        if self.scanning || self.syncing_intel {
+            return;
+        }
+        self.scanning = true;
+        self.status_note = format!("Checking URL {trimmed}...");
+        self.open_loading_popup(
+            "Analizando enlace...",
+            &trimmed,
+            "Cotejando con URLhaus, ThreatFox, OTX, VirusTotal y MITRE ATT&CK.",
+        );
+
+        let (tx, rx) = mpsc::channel();
+        self.scan_rx = Some(rx);
+        let vault = self.vault.clone();
+        let live_intel = self.live_intel;
+        let repaint_ctx = ctx.clone();
+
+        std::thread::spawn(move || {
+            let feed = vault
+                .as_ref()
+                .map(|v| load_local_feed_for_vault(v.root_dir()))
+                .unwrap_or_else(shield_engine::LocalIntelFeed::builtin);
+            let provider: Option<Arc<dyn ThreatIntelProvider>> = if live_intel
+                && let Some(ref v) = vault
+                && let Ok(p) = CompositeIntelProvider::open(v.root_dir())
+            {
+                Some(Arc::new(p))
+            } else {
+                None
+            };
+            let defaults = ScanOptions::default();
+            let rep = evaluate_url_intel(
+                &trimmed,
+                &feed,
+                provider.as_deref(),
+                defaults.suspicious_threshold,
+                defaults.malicious_threshold,
+            );
+            let _ = tx.send(ScanMessage::UrlFinished(rep));
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn start_quick_scan(&mut self, ctx: &egui::Context) {
+        if self.scanning || self.syncing_intel {
+            return;
+        }
+        self.scanning = true;
+        self.selected_report = None;
+        self.last_runtime_alerts.clear();
+        self.status_note = "Running quick scan of processes, active services, and startup...".into();
+        self.open_loading_popup(
+            "Escaneo rapido del equipo y servicios...",
+            "Procesos activos, servicios Windows SCM, inicio y carpetas criticas",
+            "Detectando mineria (Stratum/XMRig) y cotejando contra repositorios.",
+        );
+
+        let (tx, rx) = mpsc::channel();
+        self.scan_rx = Some(rx);
+        let vault = self.vault.clone();
+        let live_intel = self.live_intel;
+        let repaint_ctx = ctx.clone();
+
+        std::thread::spawn(move || {
+            let mut engine = ScanEngine::new(RuleSet::builtin(), ScanOptions::default())
+                .expect("built-in rules valid");
+            if let Some(ref v) = vault {
+                engine.set_local_intel(load_local_feed_for_vault(v.root_dir()));
+                if live_intel {
+                    engine.set_intel_provider(Arc::new(CompositeIntelProvider::open_lock_free(
+                        v.root_dir(),
+                    )));
+                }
+            }
+            let report = run_quick_system_scan(&engine, vault.as_ref(), true);
+            let _ = tx.send(ScanMessage::QuickScanFinished(report));
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn poll_background(&mut self) {
+        if let Some(ref rx) = self.scan_rx
+            && let Ok(msg) = rx.try_recv()
+        {
+            self.scanning = false;
+            self.syncing_intel = false;
+            self.scan_rx = None;
+            match msg {
+                ScanMessage::Finished(res) => match res {
+                    Ok(summary) => {
+                        self.status_note = format!(
+                            "Completed {} file(s) in {} ms ({} cache hits).",
+                            summary.files_scanned, summary.duration_ms, summary.cache_hits
+                        );
+                        let threats = summary.suspicious_count + summary.malicious_count;
+                        let verdict = if summary.malicious_count > 0 {
+                            Verdict::Malicious
+                        } else if summary.suspicious_count > 0 {
+                            Verdict::Suspicious
+                        } else {
+                            Verdict::Clean
+                        };
+                        self.finish_popup(
+                            verdict,
+                            if threats > 0 {
+                                format!("Analisis completo · {threats} deteccion(es)")
+                            } else {
+                                "Analisis completado · Limpio".into()
+                            },
+                            &format!(
+                                "{} archivo(s) en {} ms ({} cache hits)",
+                                summary.files_scanned, summary.duration_ms, summary.cache_hits
+                            ),
+                            "Cotejado contra reglas locales, PE y repositorios.",
+                        );
+                        self.last_summary = Some(summary);
+                        self.refresh_vault_state();
+                    }
+                    Err(e) => {
+                        self.status_note = format!("Scan error: {e}");
+                        self.finish_popup(
+                            Verdict::Suspicious,
+                            "Error durante el escaneo".into(),
+                            &e,
+                            "Verifica permisos de lectura en la ruta seleccionada.",
+                        );
+                    }
+                },
+                ScanMessage::SyncFinished(res) => match res {
+                    Ok(summary) => {
+                        if let Some(ref v) = self.vault {
+                            let mut eng = ScanEngine::new(RuleSet::builtin(), ScanOptions::default())
+                                .expect("built-in rules valid");
+                            eng.set_local_intel(load_local_feed_for_vault(v.root_dir()));
+                            self.engine = Arc::new(eng);
+                        }
+                        let msg = format!(
+                            "{} hashes, {} URLs, {} CVEs sincronizados.",
+                            summary.hashes_synced, summary.iocs_synced, summary.cves_synced
+                        );
+                        self.status_note = format!("Intel synced: {msg}");
+                        self.finish_popup(
+                            Verdict::Clean,
+                            "Feeds actualizados".into(),
+                            &msg,
+                            "Los proximos escaneos usaran esta base local.",
+                        );
+                    }
+                    Err(e) => {
+                        self.status_note = format!("Intel sync error: {e}");
+                        self.finish_popup(
+                            Verdict::Suspicious,
+                            "Error al sincronizar feeds".into(),
+                            &e,
+                            "Revisa conectividad a internet.",
+                        );
+                    }
+                },
+                ScanMessage::UrlFinished(rep) => {
+                    self.status_note = format!(
+                        "URL verdict: {} (risk {}/100, reliability {}/100)",
+                        rep.verdict.label(),
+                        rep.risk_score,
+                        rep.intel.reliability_score
+                    );
+                    self.finish_popup(
+                        rep.verdict,
+                        format!(
+                            "URL {} · Fiabilidad {}/100",
+                            rep.verdict.label(),
+                            rep.intel.reliability_score
+                        ),
+                        &rep.url,
+                        &rep.intel.summary,
+                    );
+                    self.last_url_report = Some(rep);
+                }
+                ScanMessage::QuickScanFinished(qrep) => {
+                    let runtime_cnt = qrep.runtime_alerts.len();
+                    let threats = qrep.suspicious_count + qrep.malicious_count;
+                    let has_critical_runtime = qrep.runtime_alerts.iter().any(|a| {
+                        a.findings
+                            .iter()
+                            .any(|f| matches!(f.severity, shield_engine::Severity::Critical))
+                    });
+                    let verdict = if qrep.malicious_count > 0 || has_critical_runtime {
+                        Verdict::Malicious
+                    } else if qrep.suspicious_count > 0 || runtime_cnt > 0 {
+                        Verdict::Suspicious
+                    } else {
+                        Verdict::Clean
+                    };
+                    let msg = format!(
+                        "{} procs, {} servicios, {} binarios unicos ({} cache) en {} ms.",
+                        qrep.processes_inspected,
+                        qrep.services_inspected,
+                        qrep.unique_binaries_scanned,
+                        qrep.cache_hits,
+                        qrep.duration_ms
+                    );
+                    self.status_note = format!("Quick scan: {msg} Detections: {threats}.");
+                    self.finish_popup(
+                        verdict,
+                        if threats > 0 {
+                            format!("Escaneo rapido · {threats} deteccion(es)")
+                        } else {
+                            "Equipo y servicios limpios".into()
+                        },
+                        &msg,
+                        "Verificado contra reglas de mineria, malware y repositorios.",
+                    );
+                    self.last_runtime_alerts = qrep.runtime_alerts;
+                    self.last_summary = Some(DirectoryScanSummary {
+                        root: PathBuf::from("QuickSystemScan (Processes + Services + Startup)"),
+                        files_scanned: qrep.unique_binaries_scanned,
+                        files_skipped: 0,
+                        cache_hits: qrep.cache_hits,
+                        clean_count: qrep.clean_count,
+                        suspicious_count: qrep.suspicious_count,
+                        malicious_count: qrep.malicious_count,
+                        total_bytes: qrep.binary_reports.iter().map(|r| r.size_bytes).sum(),
+                        duration_ms: qrep.duration_ms,
+                        reports: qrep.binary_reports,
+                    });
+                    self.refresh_vault_state();
+                }
+            }
+        }
+    }
+    fn open_loading_popup(&mut self, title: &str, message: &str, guidance: &str) {
+        self.popup_visible = true;
+        self.popup_loading = true;
+        self.popup_verdict = None;
+        self.popup_title = title.to_string();
+        self.popup_message = message.to_string();
+        self.popup_guidance = guidance.to_string();
+        self.popup_started_at = Instant::now();
+        self.popup_dismiss_at = None;
+    }
+
+    fn finish_popup(&mut self, verdict: Verdict, title: String, message: &str, guidance: &str) {
+        self.popup_visible = true;
+        self.popup_loading = false;
+        self.popup_verdict = Some(verdict);
+        self.popup_title = title;
+        self.popup_message = message.to_string();
+        self.popup_guidance = guidance.to_string();
+        let hold = if matches!(verdict, Verdict::Malicious | Verdict::Suspicious) {
+            Duration::from_secs(6)
+        } else {
+            Duration::from_secs(4)
+        };
+        self.popup_dismiss_at = Some(Instant::now() + hold);
+    }
+}
+
+impl eframe::App for ShieldApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll_background();
+
+        if let Some(until) = self.popup_dismiss_at
+            && Instant::now() >= until
+        {
+            self.popup_visible = false;
+            self.popup_dismiss_at = None;
+        }
+
+        let ctx = ui.ctx().clone();
+        // Smooth 30fps repaint ONLY while loading popup is active; 0% CPU when completely idle.
+        if self.popup_visible && self.popup_loading {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else if self.popup_visible || self.scanning || self.syncing_intel {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+
+        let mem = sample_process_memory();
+
+        egui::Panel::top("header")
+            .frame(
+                Frame::new()
+                    .fill(BG_CARD)
+                    .inner_margin(Margin::symmetric(24, 14))
+                    .stroke(Stroke::new(1.0, BORDER_LIGHT)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("ShieldOS")
+                            .size(18.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!("v{ENGINE_VERSION}"))
+                            .font(FontId::monospace(11.5))
+                            .color(TEXT_MUTED),
+                    );
+
+                    ui.add_space(24.0);
+                    tab_button(ui, &mut self.tab, Tab::Scan, "Scan");
+                    tab_button(ui, &mut self.tab, Tab::Monitor, "Monitor");
+                    tab_button(ui, &mut self.tab, Tab::Vault, "Vault");
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (label, bg, fg) = if self.scanning {
+                            ("SCANNING", PASTEL_BLUE_BG, PASTEL_BLUE_FG)
+                        } else if self.monitor_handle.is_some() {
+                            ("STANDBY WATCH", PASTEL_GREEN_BG, PASTEL_GREEN_FG)
+                        } else {
+                            ("IDLE", BG_SUBTLE, TEXT_MUTED)
+                        };
+                        status_pill(ui, label, bg, fg);
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(format!("{:.1} MB RAM", mem.working_set_mb()))
+                                .font(FontId::monospace(11.5))
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(BG_CANVAS).inner_margin(Margin::same(24)))
+            .show(ui, |ui| {
+                match self.tab {
+                    Tab::Scan => self.render_scan_tab(ui, &ctx),
+                    Tab::Monitor => self.render_monitor_tab(ui, &ctx),
+                    Tab::Vault => self.render_vault_tab(ui),
+                }
+
+                ui.add_space(10.0);
+                ui.label(RichText::new(&self.status_note).size(12.0).color(TEXT_MUTED));
+            });
+
+        self.render_processing_popup(&ctx);
+    }
+}
+
+impl ShieldApp {
+    fn render_scan_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        card_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("Inspect Directory or Binary")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Streaming SHA-256, PE structural heuristics, entropy analysis, and multi-pattern rules.",
+                )
+                .size(12.5)
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(12.0);
+
+            ui.horizontal(|ui| {
+                let edit = egui::TextEdit::singleline(&mut self.target_path)
+                    .desired_width(ui.available_width() - 320.0)
+                    .font(FontId::monospace(12.5))
+                    .margin(Margin::symmetric(10, 8));
+                ui.add(edit);
+
+                if secondary_button(ui, "Folder...").clicked()
+                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.target_path = folder.display().to_string();
+                }
+
+                if secondary_button(ui, "File...").clicked()
+                    && let Some(file) = rfd::FileDialog::new().pick_file()
+                {
+                    self.target_path = file.display().to_string();
+                }
+
+                let btn_label = if self.scanning { "Scanning..." } else { "Run Scan" };
+                if primary_button(ui, btn_label, !self.scanning && !self.syncing_intel).clicked() {
+                    let target = PathBuf::from(self.target_path.trim());
+                    self.start_scan(ctx, target, self.live_intel);
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let url_edit = egui::TextEdit::singleline(&mut self.url_input)
+                    .hint_text("https://... (check copied link against repositories)")
+                    .desired_width(ui.available_width() - 120.0)
+                    .font(FontId::monospace(12.0))
+                    .margin(Margin::symmetric(10, 6));
+                ui.add(url_edit);
+                if secondary_button(ui, "Check URL").clicked() {
+                    let u = self.url_input.clone();
+                    self.start_url_scan(ctx, u);
+                }
+            });
+
+            if let Some(ref urep) = self.last_url_report {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let (bg, fg) = verdict_colors(urep.verdict);
+                    status_pill(ui, urep.verdict.label(), bg, fg);
+                    status_pill(
+                        ui,
+                        &format!("RISK {}/100 · REL {}/100", urep.risk_score, urep.intel.reliability_score),
+                        PASTEL_BLUE_BG,
+                        PASTEL_BLUE_FG,
+                    );
+                    ui.label(
+                        RichText::new(&urep.intel.summary)
+                            .size(12.0)
+                            .color(TEXT_BODY),
+                    );
+                });
+            }
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut self.live_intel,
+                    "Live Repo Lookup (VirusTotal, abuse.ch, OTX, Sandboxes by SHA-256 only)",
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let sync_lbl = if self.syncing_intel { "Syncing..." } else { "Sync Intel Feeds" };
+                    if ui
+                        .add_enabled(
+                            !self.scanning && !self.syncing_intel,
+                            egui::Button::new(RichText::new(sync_lbl).size(12.0).color(TEXT_PRIMARY))
+                                .fill(BG_CARD)
+                                .stroke(Stroke::new(1.0, BORDER_LIGHT))
+                                .corner_radius(CornerRadius::same(6)),
+                        )
+                        .clicked()
+                    {
+                        self.sync_intel_feeds(ctx);
+                    }
+
+                    if ui
+                        .add_enabled(
+                            !self.scanning && !self.syncing_intel,
+                            egui::Button::new(
+                                RichText::new("Quick Scan (System + Services)")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(TEXT_PRIMARY)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(6)),
+                        )
+                        .clicked()
+                    {
+                        self.start_quick_scan(ctx);
+                    }
+                });
+            });
+        });
+
+        ui.add_space(14.0);
+
+        let (scanned, hits, threats, duration_ms) = if let Some(ref s) = self.last_summary {
+            (
+                s.files_scanned.to_string(),
+                s.cache_hits.to_string(),
+                (s.suspicious_count + s.malicious_count).to_string(),
+                format!("{} ms", s.duration_ms),
+            )
+        } else {
+            ("0".into(), "0".into(), "0".into(), "0 ms".into())
+        };
+
+        ui.columns(4, |cols| {
+            kpi_card(&mut cols[0], "FILES SCANNED", &scanned, TEXT_PRIMARY);
+            kpi_card(&mut cols[1], "CACHE HITS", &hits, PASTEL_BLUE_FG);
+            kpi_card(
+                &mut cols[2],
+                "DETECTIONS",
+                &threats,
+                if threats == "0" {
+                    PASTEL_GREEN_FG
+                } else {
+                    PASTEL_RED_FG
+                },
+            );
+            kpi_card(&mut cols[3], "DURATION", &duration_ms, TEXT_BODY);
+        });
+
+        ui.add_space(14.0);
+
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Scan Results")
+                        .size(14.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.checkbox(&mut self.filter_threats_only, "Detections only");
+                });
+            });
+            ui.add_space(8.0);
+            ui.separator();
+
+            let mut quarantine_action: Option<ScanReport> = None;
+
+            if !self.last_runtime_alerts.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Runtime Alerts — Processes / Services / Startup ({})",
+                        self.last_runtime_alerts.len()
+                    ))
+                    .size(12.5)
+                    .strong()
+                    .color(PASTEL_RED_FG),
+                );
+                ui.add_space(4.0);
+                for alert in &self.last_runtime_alerts {
+                    Frame::new()
+                        .fill(PASTEL_RED_BG)
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .stroke(Stroke::new(1.0, BORDER_LIGHT))
+                        .corner_radius(CornerRadius::same(6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                status_pill(
+                                    ui,
+                                    &alert.source_kind.to_ascii_uppercase(),
+                                    PASTEL_RED_BG,
+                                    PASTEL_RED_FG,
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(format!("{} (PID {})", alert.name, alert.pid))
+                                        .size(12.5)
+                                        .strong()
+                                        .color(TEXT_PRIMARY),
+                                );
+                            });
+                            ui.label(
+                                RichText::new(&alert.command_line)
+                                    .font(FontId::monospace(11.0))
+                                    .color(TEXT_BODY),
+                            );
+                            for f in &alert.findings {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "[{}] (+{}) {} — {}",
+                                        f.rule_id, f.score, f.description, f.evidence
+                                    ))
+                                    .size(11.5)
+                                    .color(PASTEL_RED_FG),
+                                );
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+            }
+
+            if let Some(ref summary) = self.last_summary {
+                let avail_h = (ui.available_height() - 170.0).max(160.0);
+                ScrollArea::vertical().max_height(avail_h).show(ui, |ui| {
+                    for (idx, rep) in summary.reports.iter().enumerate() {
+                        if self.filter_threats_only
+                            && !matches!(rep.verdict, Verdict::Suspicious | Verdict::Malicious)
+                        {
+                            continue;
+                        }
+                        let is_selected = self.selected_report == Some(idx);
+                        let row_bg = if is_selected { BG_SUBTLE } else { BG_CARD };
+                        Frame::new()
+                            .fill(row_bg)
+                            .inner_margin(Margin::symmetric(10, 7))
+                            .stroke(Stroke::new(1.0, BORDER_LIGHT))
+                            .corner_radius(CornerRadius::same(6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (bg, fg) = verdict_colors(rep.verdict);
+                                    status_pill(ui, rep.verdict.label(), bg, fg);
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!("{:>3}", rep.risk_score))
+                                            .font(FontId::monospace(12.0))
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(6.0);
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(rep.path.display().to_string())
+                                                    .size(12.5)
+                                                    .color(TEXT_BODY),
+                                            )
+                                            .sense(egui::Sense::click()),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_report = if is_selected { None } else { Some(idx) };
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if rep.cached {
+                                            status_pill(ui, "CACHED", PASTEL_BLUE_BG, PASTEL_BLUE_FG);
+                                        }
+                                        ui.label(
+                                            RichText::new(format!("H {:.2}", rep.entropy))
+                                                .font(FontId::monospace(11.5))
+                                                .color(TEXT_MUTED),
+                                        );
+                                    });
+                                });
+                            });
+                        ui.add_space(4.0);
+                    }
+                });
+
+                if let Some(sel) = self.selected_report
+                    && let Some(rep) = summary.reports.get(sel)
+                {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("SHA-256: {}", rep.sha256))
+                                .font(FontId::monospace(11.5))
+                                .color(TEXT_BODY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if matches!(rep.verdict, Verdict::Suspicious | Verdict::Malicious)
+                                && self.vault.is_some()
+                                && primary_button(ui, "Quarantine File", true).clicked()
+                            {
+                                quarantine_action = Some(rep.clone());
+                            }
+                        });
+                    });
+                    for f in &rep.findings {
+                        ui.label(
+                            RichText::new(format!(
+                                "[{}] (+{}) {} — {}",
+                                f.rule_id, f.score, f.description, f.evidence
+                            ))
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let tier_lbl = rep
+                            .intel
+                            .reliability_tier
+                            .map(|t| t.label())
+                            .unwrap_or("UNVERIFIED");
+                        status_pill(
+                            ui,
+                            &format!("RELIABILITY {}/100 ({tier_lbl})", rep.intel.reliability_score),
+                            PASTEL_BLUE_BG,
+                            PASTEL_BLUE_FG,
+                        );
+                        for ttp in &rep.intel.mitre_ttps {
+                            status_pill(
+                                ui,
+                                &format!("{} {}", ttp.id, ttp.tactic),
+                                PASTEL_YELLOW_BG,
+                                PASTEL_YELLOW_FG,
+                            );
+                        }
+                        for cve in &rep.intel.cve_context {
+                            status_pill(ui, &cve.cve_id, PASTEL_RED_BG, PASTEL_RED_FG);
+                        }
+                    });
+                    let matched_repos: Vec<String> = rep
+                        .intel
+                        .repository_matches
+                        .iter()
+                        .filter(|m| matches!(m.status, MatchStatus::Malicious | MatchStatus::Suspicious | MatchStatus::Clean))
+                        .map(|m| format!("{} ({:?})", m.source.display_name(), m.status))
+                        .collect();
+                    if !matched_repos.is_empty() {
+                        ui.label(
+                            RichText::new(format!("Repositories: {}", matched_repos.join(" | ")))
+                                .size(11.5)
+                                .color(TEXT_BODY),
+                        );
+                    }
+                }
+            } else {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("Select a target path and press Run Scan.")
+                            .size(13.0)
+                            .color(TEXT_MUTED),
+                    );
+                });
+                ui.add_space(24.0);
+            }
+
+            if let (Some(rep), Some(vault)) = (quarantine_action, &self.vault) {
+                match vault.quarantine().quarantine_file(&rep) {
+                    Ok(entry) => {
+                        self.status_note = format!("Quarantined safely as {}", entry.id);
+                        self.refresh_vault_state();
+                    }
+                    Err(e) => {
+                        self.status_note = format!("Quarantine failed: {e}");
+                    }
+                }
+            }
+        });
+    }
+
+    fn render_monitor_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let running = self.monitor_handle.is_some();
+
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Background Startup Service (Clipboard URL + Standby Files)")
+                            .size(15.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Runs silently in user session on Windows logon; scans copied links and files with 0% standby CPU.",
+                        )
+                        .size(12.5)
+                        .color(TEXT_MUTED),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (bg, fg, lbl) = if self.service_running {
+                        (PASTEL_GREEN_BG, PASTEL_GREEN_FG, "SERVICE ACTIVE")
+                    } else {
+                        (BG_SUBTLE, TEXT_MUTED, "SERVICE STOPPED")
+                    };
+                    status_pill(ui, lbl, bg, fg);
+                    if self.startup_registered {
+                        status_pill(ui, "AUTO-START ON", PASTEL_BLUE_BG, PASTEL_BLUE_FG);
+                    }
+                });
+            });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let service_exe = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.join("shieldos-service.exe")))
+                    .unwrap_or_else(|| PathBuf::from("shieldos-service.exe"));
+
+                if self.service_running {
+                    if secondary_button(ui, "Stop Service").clicked() {
+                        let _ = signal_running_service_stop();
+                        std::thread::sleep(Duration::from_millis(120));
+                        self.refresh_service_state();
+                        self.status_note = "Signaled background service to stop.".into();
+                    }
+                } else if primary_button(ui, "Start Service", service_exe.exists()).clicked() {
+                    let mut cmd = std::process::Command::new(&service_exe);
+                    for d in &self.watch_dirs {
+                        cmd.arg("--watch-dir").arg(d);
+                    }
+                    if !self.live_intel {
+                        cmd.arg("--offline");
+                    }
+                    match cmd.spawn() {
+                        Ok(_) => {
+                            std::thread::sleep(Duration::from_millis(150));
+                            self.refresh_service_state();
+                            self.status_note = "Background service started.".into();
+                        }
+                        Err(e) => self.status_note = format!("Start failed: {e}"),
+                    }
+                }
+
+                if self.startup_registered {
+                    if secondary_button(ui, "Disable Startup").clicked() {
+                        let _ = remove_startup_entry();
+                        self.refresh_service_state();
+                        self.status_note = "Removed ShieldOS from Windows startup.".into();
+                    }
+                } else if secondary_button(ui, "Enable Startup").clicked() && service_exe.exists()
+                {
+                    let args: Vec<String> = self
+                        .watch_dirs
+                        .iter()
+                        .map(|d| format!("--watch-dir \"{}\"", d.display()))
+                        .collect();
+                    match install_startup_entry(&service_exe, &args.join(" ")) {
+                        Ok(_) => {
+                            self.refresh_service_state();
+                            self.status_note = "Registered ShieldOS for Windows startup.".into();
+                        }
+                        Err(e) => self.status_note = format!("Startup register failed: {e}"),
+                    }
+                }
+
+                if secondary_button(ui, "Refresh").clicked() {
+                    self.refresh_service_state();
+                }
+                if secondary_button(ui, "Test Popup").clicked() {
+                    std::thread::spawn(|| {
+                        if let Some(p) = shield_monitor::AnalysisPopup::show_loading(
+                            "Analizando enlace copiado...",
+                            "https://www.rust-lang.org/",
+                            "Cotejando con repositorios locales y nube...",
+                        ) {
+                            std::thread::sleep(Duration::from_millis(1600));
+                            p.finish_and_autoclose(
+                                Verdict::Clean,
+                                "Enlace verificado · Fiabilidad 90/100",
+                                "https://www.rust-lang.org/",
+                                "VERIFIED SAFE: 0 amenazas detectadas.",
+                                2800,
+                            );
+                        }
+                    });
+                }
+            });
+        });
+
+        ui.add_space(14.0);
+
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Interactive Folder Monitor")
+                            .size(15.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Uses Win32 ReadDirectoryChangesW + OVERLAPPED kernel sleep (0% CPU in standby).",
+                        )
+                        .size(12.5)
+                        .color(TEXT_MUTED),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if running { "Stop Monitor" } else { "Start Monitor" };
+                    if primary_button(ui, label, true).clicked() {
+                        self.toggle_monitor(ctx);
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add_enabled(
+                    !running,
+                    egui::TextEdit::singleline(&mut self.watch_dir_input)
+                        .desired_width(ui.available_width() - 220.0)
+                        .font(FontId::monospace(12.0)),
+                );
+                if ui.add_enabled(!running, egui::Button::new("Add Folder")).clicked() {
+                    let p = PathBuf::from(self.watch_dir_input.trim());
+                    if p.is_dir() && !self.watch_dirs.contains(&p) {
+                        self.watch_dirs.push(p);
+                    }
+                }
+                ui.add_enabled(
+                    !running,
+                    egui::Checkbox::new(&mut self.auto_quarantine, "Auto-quarantine malicious"),
+                );
+            });
+
+            ui.add_space(8.0);
+            let mut remove_idx = None;
+            for (i, dir) in self.watch_dirs.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(dir.display().to_string())
+                            .font(FontId::monospace(12.0))
+                            .color(TEXT_BODY),
+                    );
+                    if !running && secondary_button(ui, "Remove").clicked() {
+                        remove_idx = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove_idx {
+                self.watch_dirs.remove(i);
+            }
+        });
+
+        ui.add_space(14.0);
+
+        if let Some(ref handle) = self.monitor_handle {
+            let st = handle.stats();
+            ui.columns(4, |cols| {
+                kpi_card(
+                    &mut cols[0],
+                    "EVENTS",
+                    &st.events_received
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        .to_string(),
+                    TEXT_PRIMARY,
+                );
+                kpi_card(
+                    &mut cols[1],
+                    "SCANNED",
+                    &st.files_scanned
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        .to_string(),
+                    TEXT_BODY,
+                );
+                kpi_card(
+                    &mut cols[2],
+                    "CACHE HITS",
+                    &st.cache_hits
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        .to_string(),
+                    PASTEL_BLUE_FG,
+                );
+                kpi_card(
+                    &mut cols[3],
+                    "THREATS",
+                    &st.threats_detected
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        .to_string(),
+                    PASTEL_RED_FG,
+                );
+            });
+            ui.add_space(14.0);
+        }
+
+        card_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("Live File & Background Clipboard Events")
+                    .size(14.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.add_space(6.0);
+            ui.separator();
+
+            let events = self.monitor_events.lock().map(|g| g.clone()).unwrap_or_default();
+            ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                if events.is_empty() && self.service_events.is_empty() {
+                    ui.add_space(16.0);
+                    ui.label(
+                        RichText::new("No file or clipboard events recorded yet.")
+                            .size(12.5)
+                            .color(TEXT_MUTED),
+                    );
+                }
+                for sev in &self.service_events {
+                    ui.horizontal(|ui| {
+                        let (bg, fg) = verdict_colors(sev.verdict);
+                        status_pill(ui, sev.verdict.label(), bg, fg);
+                        ui.label(
+                            RichText::new(format!("[{}] {}", sev.kind, sev.target))
+                                .font(FontId::monospace(12.0))
+                                .color(TEXT_BODY),
+                        );
+                    });
+                    ui.add_space(4.0);
+                }
+                for ev in events {
+                    ui.horizontal(|ui| {
+                        if let Some(ref rep) = ev.report {
+                            let (bg, fg) = verdict_colors(rep.verdict);
+                            status_pill(ui, rep.verdict.label(), bg, fg);
+                        }
+                        ui.label(
+                            RichText::new(format!("[{}] {}", ev.action, ev.path.display()))
+                                .font(FontId::monospace(12.0))
+                                .color(TEXT_BODY),
+                        );
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+        });
+    }
+
+    fn render_vault_tab(&mut self, ui: &mut egui::Ui) {
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Clean-File Scan Cache")
+                            .size(15.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{} verified clean file entries cached in redb.",
+                            self.cache_entries
+                        ))
+                        .size(12.5)
+                        .color(TEXT_MUTED),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if secondary_button(ui, "Clear Cache").clicked()
+                        && let Some(ref vault) = self.vault
+                    {
+                        let _ = vault.cache().clear();
+                        self.refresh_vault_state();
+                        self.status_note = "Scan cache cleared.".into();
+                    }
+                    if secondary_button(ui, "Refresh").clicked() {
+                        self.refresh_vault_state();
+                    }
+                });
+            });
+        });
+
+        ui.add_space(14.0);
+
+        card_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("Encrypted Quarantine Vault (ChaCha20-Poly1305)")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.add_space(8.0);
+            ui.separator();
+
+            let mut restore_id: Option<String> = None;
+            let mut purge_id: Option<String> = None;
+
+            ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                if self.quarantine_items.is_empty() {
+                    ui.add_space(20.0);
+                    ui.label(
+                        RichText::new("Quarantine vault is empty.")
+                            .size(12.5)
+                            .color(TEXT_MUTED),
+                    );
+                    return;
+                }
+                for item in &self.quarantine_items {
+                    Frame::new()
+                        .fill(BG_SUBTLE)
+                        .inner_margin(Margin::same(10))
+                        .stroke(Stroke::new(1.0, BORDER_LIGHT))
+                        .corner_radius(CornerRadius::same(6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                status_pill(ui, &item.threat_summary, PASTEL_RED_BG, PASTEL_RED_FG);
+                                ui.label(
+                                    RichText::new(item.original_path.display().to_string())
+                                        .size(12.5)
+                                        .color(TEXT_PRIMARY),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if self.pending_purge_id.as_deref() == Some(&item.id) {
+                                        if primary_button(ui, "Confirm Purge", true).clicked() {
+                                            purge_id = Some(item.id.clone());
+                                            self.pending_purge_id = None;
+                                        }
+                                        if secondary_button(ui, "Cancel").clicked() {
+                                            self.pending_purge_id = None;
+                                        }
+                                    } else {
+                                        if secondary_button(ui, "Purge").clicked() {
+                                            self.pending_purge_id = Some(item.id.clone());
+                                        }
+                                        if secondary_button(ui, "Restore").clicked() {
+                                            restore_id = Some(item.id.clone());
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(6.0);
+                }
+            });
+
+            if let (Some(id), Some(vault)) = (restore_id, &self.vault) {
+                match vault.quarantine().restore_file(&id, false) {
+                    Ok(e) => {
+                        self.status_note = format!("Restored {}", e.original_path.display());
+                        self.refresh_vault_state();
+                    }
+                    Err(e) => self.status_note = format!("Restore failed: {e}"),
+                }
+            }
+            if let (Some(id), Some(vault)) = (purge_id, &self.vault) {
+                match vault.quarantine().purge_entry(&id) {
+                    Ok(e) => {
+                        self.status_note = format!("Purged {}", e.id);
+                        self.refresh_vault_state();
+                    }
+                    Err(e) => self.status_note = format!("Purge failed: {e}"),
+                }
+            }
+        });
+    }
+}
+
+impl ShieldApp {
+    fn render_processing_popup(&mut self, ctx: &egui::Context) {
+        if !self.popup_visible {
+            return;
+        }
+
+        let accent_stroke = match self.popup_verdict {
+            Some(Verdict::Clean) => Stroke::new(1.5, PASTEL_GREEN_FG),
+            Some(Verdict::Suspicious) => Stroke::new(1.5, PASTEL_YELLOW_FG),
+            Some(Verdict::Malicious) => Stroke::new(1.5, PASTEL_RED_FG),
+            _ => Stroke::new(1.5, TEXT_PRIMARY),
+        };
+
+        egui::Area::new(egui::Id::unique("shieldos_processing_notice"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -20.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(BG_CARD)
+                    .stroke(accent_stroke)
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(16))
+                    .show(ui, |ui| {
+                        ui.set_width(390.0);
+                        ui.horizontal(|ui| {
+                            // Left animated orbital scanner stage (72x72), inspired by EVA processing_queue
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(72.0), egui::Sense::hover());
+                            let painter = ui.painter_at(rect);
+                            let center = rect.center();
+
+                            if self.popup_loading {
+                                let t = self.popup_started_at.elapsed().as_secs_f32();
+                                painter.circle_stroke(center, 28.0, Stroke::new(1.5, BORDER_LIGHT));
+                                draw_egui_arc(
+                                    &painter,
+                                    center,
+                                    28.0,
+                                    t * 3.8,
+                                    t * 3.8 + 2.3,
+                                    Stroke::new(2.8, TEXT_PRIMARY),
+                                );
+                                draw_egui_arc(
+                                    &painter,
+                                    center,
+                                    19.0,
+                                    -t * 5.2,
+                                    -t * 5.2 + 1.9,
+                                    Stroke::new(2.0, PASTEL_BLUE_FG),
+                                );
+                                let r = 5.0 + (t * 4.5).sin().abs() * 2.5;
+                                painter.circle_filled(center, r, TEXT_PRIMARY);
+                            } else {
+                                let v = self.popup_verdict.unwrap_or(Verdict::Clean);
+                                let (bg, fg) = verdict_colors(v);
+                                painter.circle_filled(center, 26.0, bg);
+                                painter.circle_stroke(center, 26.0, Stroke::new(1.8, fg));
+                                let glyph = match v {
+                                    Verdict::Clean => "OK",
+                                    Verdict::Suspicious => "!",
+                                    Verdict::Malicious => "X",
+                                    Verdict::Skipped => "-",
+                                };
+                                painter.text(
+                                    center,
+                                    egui::Align2::CENTER_CENTER,
+                                    glyph,
+                                    FontId::proportional(16.0),
+                                    fg,
+                                );
+                            }
+
+                            ui.add_space(10.0);
+
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(&self.popup_title)
+                                        .size(14.0)
+                                        .strong()
+                                        .color(TEXT_PRIMARY),
+                                );
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new(&self.popup_message)
+                                        .size(12.0)
+                                        .color(TEXT_BODY),
+                                );
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new(&self.popup_guidance)
+                                        .size(11.0)
+                                        .color(TEXT_MUTED),
+                                );
+                                ui.add_space(6.0);
+                                if secondary_button(ui, "Cerrar").clicked() {
+                                    self.popup_visible = false;
+                                    self.popup_dismiss_at = None;
+                                }
+                            });
+                        });
+                    });
+            });
+    }
+}
+
+fn draw_egui_arc(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    start: f32,
+    end: f32,
+    stroke: Stroke,
+) {
+    let steps = 20;
+    let pts: Vec<egui::Pos2> = (0..=steps)
+        .map(|i| {
+            let a = start + (end - start) * (i as f32 / steps as f32);
+            egui::pos2(center.x + radius * a.cos(), center.y + radius * a.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::line(pts, stroke));
+}
+
+fn configure_minimalist_visuals(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::light();
+    visuals.panel_fill = BG_CANVAS;
+    visuals.window_fill = BG_CANVAS;
+    visuals.extreme_bg_color = BG_CARD;
+    visuals.faint_bg_color = BG_SUBTLE;
+    visuals.widgets.noninteractive.bg_fill = BG_CARD;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_LIGHT);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_BODY);
+    visuals.widgets.inactive.bg_fill = BG_CARD;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_LIGHT);
+    visuals.widgets.hovered.bg_fill = BG_SUBTLE;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, TEXT_MUTED);
+    visuals.selection.bg_fill = PASTEL_BLUE_BG;
+    visuals.selection.stroke = Stroke::new(1.0, PASTEL_BLUE_FG);
+    ctx.set_visuals(visuals);
+}
+
+fn card_frame() -> Frame {
+    Frame::new()
+        .fill(BG_CARD)
+        .stroke(Stroke::new(1.0, BORDER_LIGHT))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(18))
+}
+
+fn kpi_card(ui: &mut egui::Ui, label: &str, value: &str, value_color: Color32) {
+    card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(RichText::new(label).size(10.5).color(TEXT_MUTED));
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(value)
+                .font(FontId::monospace(20.0))
+                .strong()
+                .color(value_color),
+        );
+    });
+}
+
+fn tab_button(ui: &mut egui::Ui, current: &mut Tab, target: Tab, label: &str) {
+    let active = *current == target;
+    let color = if active { TEXT_PRIMARY } else { TEXT_MUTED };
+    let resp = ui.add(
+        egui::Button::new(RichText::new(label).size(13.5).strong().color(color))
+            .fill(if active { BG_SUBTLE } else { Color32::TRANSPARENT })
+            .stroke(if active {
+                Stroke::new(1.0, BORDER_LIGHT)
+            } else {
+                Stroke::NONE
+            })
+            .corner_radius(CornerRadius::same(6)),
+    );
+    if resp.clicked() {
+        *current = target;
+    }
+}
+
+fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(label).size(12.5).color(Color32::WHITE))
+            .fill(TEXT_PRIMARY)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(6))
+            .min_size(Vec2::new(96.0, 32.0)),
+    )
+}
+
+fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(12.5).color(TEXT_PRIMARY))
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0, BORDER_LIGHT))
+            .corner_radius(CornerRadius::same(6))
+            .min_size(Vec2::new(72.0, 32.0)),
+    )
+}
+
+fn status_pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(255))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(10.5).strong().color(fg));
+        });
+}
+
+fn verdict_colors(v: Verdict) -> (Color32, Color32) {
+    match v {
+        Verdict::Clean => (PASTEL_GREEN_BG, PASTEL_GREEN_FG),
+        Verdict::Suspicious => (PASTEL_YELLOW_BG, PASTEL_YELLOW_FG),
+        Verdict::Malicious => (PASTEL_RED_BG, PASTEL_RED_FG),
+        Verdict::Skipped => (BG_SUBTLE, TEXT_MUTED),
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([980.0, 680.0])
+        .with_min_inner_size([760.0, 520.0])
+        .with_title("ShieldOS");
+
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/shieldos.png")) {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "ShieldOS",
+        options,
+        Box::new(|cc| Ok(Box::new(ShieldApp::new(cc)))),
+    )
+}

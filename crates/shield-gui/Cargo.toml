@@ -1,0 +1,21 @@
+[package]
+name = "shield-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimalist warm-monochrome desktop interface for ShieldOS"
+
+[[bin]]
+name = "shieldos-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+rfd.workspace = true
+shield-engine = { path = "../shield-engine" }
+shield-intel = { path = "../shield-intel" }
+shield-monitor = { path = "../shield-monitor" }
+shield-vault = { path = "../shield-vault" }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"

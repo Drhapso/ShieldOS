@@ -1,0 +1,165 @@
+{
+  "version": "1.0.0",
+  "rules": [
+    {
+      "id": "SIG-EICAR-001",
+      "name": "EICAR Standard Anti-Virus Test File",
+      "category": "test-signature",
+      "severity": "critical",
+      "score": 100,
+      "pattern_type": "ascii",
+      "pattern": "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*",
+      "description": "Matches the industry-standard EICAR anti-malware test signature."
+    },
+    {
+      "id": "SIG-PS-ENCODED-002",
+      "name": "Obfuscated PowerShell EncodedCommand",
+      "category": "script-obfuscation",
+      "severity": "high",
+      "score": 55,
+      "pattern_type": "ascii_ci",
+      "pattern": "-encodedcommand ",
+      "description": "Detects Base64 encoded PowerShell command invocation commonly used in staged loaders."
+    },
+    {
+      "id": "SIG-PS-IEX-DOWNLOAD-003",
+      "name": "PowerShell DownloadString Execution",
+      "category": "downloader",
+      "severity": "high",
+      "score": 60,
+      "pattern_type": "ascii_ci",
+      "pattern": "downloadstring(",
+      "description": "Detects in-memory script download pattern via WebClient.DownloadString."
+    },
+    {
+      "id": "SIG-PS-AMSI-BYPASS-004",
+      "name": "AMSI Initialization Tamper String",
+      "category": "evasion",
+      "severity": "critical",
+      "score": 85,
+      "pattern_type": "ascii_ci",
+      "pattern": "amsiinitfailed",
+      "description": "Detects explicit reference to amsiInitFailed used in AMSI bypass payloads."
+    },
+    {
+      "id": "SIG-RANSOM-VSS-005",
+      "name": "Shadow Copy Deletion Command",
+      "category": "ransomware-behavior",
+      "severity": "critical",
+      "score": 85,
+      "pattern_type": "ascii_ci",
+      "pattern": "vssadmin delete shadows",
+      "description": "Detects volume shadow copy deletion command associated with ransomware."
+    },
+    {
+      "id": "SIG-RANSOM-WBADMIN-006",
+      "name": "Backup Catalog Deletion Command",
+      "category": "ransomware-behavior",
+      "severity": "high",
+      "score": 75,
+      "pattern_type": "ascii_ci",
+      "pattern": "wbadmin delete catalog",
+      "description": "Detects Windows backup catalog deletion command."
+    },
+    {
+      "id": "SIG-CRED-LSASS-007",
+      "name": "LSASS Process Target Reference",
+      "category": "credential-access",
+      "severity": "medium",
+      "score": 45,
+      "pattern_type": "ascii_ci",
+      "pattern": "sekurlsa::",
+      "description": "Detects credential-dumping module identifier."
+    },
+    {
+      "id": "SIG-PERSIST-SCHTASKS-008",
+      "name": "Hidden Scheduled Task Creation",
+      "category": "persistence",
+      "severity": "medium",
+      "score": 40,
+      "pattern_type": "ascii_ci",
+      "pattern": "schtasks /create /sc onlogon",
+      "description": "Detects logon scheduled task persistence command string."
+    },
+    {
+      "id": "SIG-LOLBIN-CERTUTIL-009",
+      "name": "Certutil Remote Payload Fetch",
+      "category": "lolbin",
+      "severity": "high",
+      "score": 60,
+      "pattern_type": "ascii_ci",
+      "pattern": "certutil -urlcache -split -f",
+      "description": "Detects certutil living-off-the-land download flags."
+    },
+    {
+      "id": "SIG-LOLBIN-MSHTA-010",
+      "name": "MSHTA Inline Script Execution",
+      "category": "lolbin",
+      "severity": "high",
+      "score": 60,
+      "pattern_type": "ascii_ci",
+      "pattern": "mshta vbscript:",
+      "description": "Detects inline VBScript execution via mshta.exe."
+    },
+    {
+      "id": "SIG-MINER-STRATUM-011",
+      "name": "Cryptominer Stratum TCP Protocol",
+      "category": "cryptomining",
+      "severity": "critical",
+      "score": 75,
+      "pattern_type": "ascii_ci",
+      "pattern": "stratum+tcp://",
+      "description": "Detects Stratum TCP mining pool protocol string used by cryptojacking binaries and configs."
+    },
+    {
+      "id": "SIG-MINER-STRATUM-SSL-012",
+      "name": "Cryptominer Stratum SSL Protocol",
+      "category": "cryptomining",
+      "severity": "critical",
+      "score": 75,
+      "pattern_type": "ascii_ci",
+      "pattern": "stratum+ssl://",
+      "description": "Detects encrypted Stratum SSL mining pool protocol string."
+    },
+    {
+      "id": "SIG-MINER-XMRIG-013",
+      "name": "XMRig Miner Configuration Marker",
+      "category": "cryptomining",
+      "severity": "high",
+      "score": 55,
+      "pattern_type": "ascii_ci",
+      "pattern": "\"donate-level\"",
+      "description": "Detects XMRig miner JSON configuration parameter."
+    },
+    {
+      "id": "SIG-MINER-ALGO-014",
+      "name": "RandomX Monero Mining Algorithm Flag",
+      "category": "cryptomining",
+      "severity": "high",
+      "score": 70,
+      "pattern_type": "ascii_ci",
+      "pattern": "--algo=rx/0",
+      "description": "Detects RandomX CLI mining flag commonly passed to hidden Monero miners."
+    },
+    {
+      "id": "SIG-MINER-POOL-015",
+      "name": "MineXMR Mining Pool Domain",
+      "category": "cryptomining",
+      "severity": "critical",
+      "score": 85,
+      "pattern_type": "ascii_ci",
+      "pattern": "pool.minexmr.com",
+      "description": "Detects known cryptomining pool domain frequently abused by cryptojacking malware."
+    },
+    {
+      "id": "SIG-MINER-POOL-016",
+      "name": "SupportXMR Mining Pool Domain",
+      "category": "cryptomining",
+      "severity": "critical",
+      "score": 85,
+      "pattern_type": "ascii_ci",
+      "pattern": "pool.supportxmr.com",
+      "description": "Detects SupportXMR pool endpoint embedded in unauthorized miner payloads."
+    }
+  ]
+}

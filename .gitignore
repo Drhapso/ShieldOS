@@ -1,0 +1,21 @@
+# Rust / Cargo build artifacts (.rlib, .pdb, .exe, incremental cache)
+/target/
+**/*.rs.bk
+*.pdb
+
+# Windows shortcuts with machine-specific paths (re-create locally after build)
+*.lnk
+
+# ShieldOS runtime vault, encrypted quarantine, scan cache, and local API keys
+.shieldos/
+vault/
+quarantine/
+*.redb
+*.qtn
+intel_keys.json
+threat_intel_synced.json
+service_events.jsonl
+
+# Temporary files and logs
+*.log
+*.tmp

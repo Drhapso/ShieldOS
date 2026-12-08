@@ -1,0 +1,24 @@
+[package]
+name = "shield-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AI-native and human-friendly CLI for ShieldOS malware scanner"
+
+[[bin]]
+name = "shieldos"
+path = "src/main.rs"
+
+[[bin]]
+name = "shieldos-service"
+path = "src/service_main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shield-engine = { path = "../shield-engine" }
+shield-intel = { path = "../shield-intel" }
+shield-monitor = { path = "../shield-monitor" }
+shield-vault = { path = "../shield-vault" }

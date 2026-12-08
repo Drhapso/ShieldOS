@@ -1,0 +1,15 @@
+[package]
+name = "shield-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Embedded redb scan cache and ChaCha20-Poly1305 encrypted quarantine vault"
+
+[dependencies]
+chacha20poly1305.workspace = true
+redb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+shield-engine = { path = "../shield-engine" }
+thiserror.workspace = true
