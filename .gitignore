@@ -1,5 +1,6 @@
 # Rust / Cargo build artifacts (.rlib, .pdb, .exe, incremental cache)
 /target/
+/dist/
 **/*.rs.bk
 *.pdb
 

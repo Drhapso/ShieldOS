@@ -133,7 +133,7 @@ Todo archivo, enlace o binario analizado por ShieldOS se contrasta con su feed l
 
 ## Instalación y Uso
 
-> Los artefactos compilados en `target/` están excluidos de Git mediante `.gitignore` para mantener el repositorio ligero en GitHub.
+> Los artefactos compilados en `target/` y `dist/` están excluidos de Git mediante `.gitignore` para mantener el repositorio ligero en GitHub. Los ejecutables portables listos para descargar se distribuyen como adjuntos en **GitHub Releases** (`.zip`).
 
 ### Compilación desde código fuente (Windows + Rust)
 
@@ -141,8 +141,142 @@ Todo archivo, enlace o binario analizado por ShieldOS se contrasta con su feed l
 git clone https://github.com/Drhapso/ShieldOS.git
 cd ShieldOS
 cargo test --workspace
-cargo build --release --workspace
+cargo build --release --workspace --locked
 ```
+
+### Compilar un paquete portable para GitHub Releases (sin depender de Rust en el equipo destino)
+
+Los ejecutables de **ShieldOS** pueden compilarse con el runtime C enlazado estáticamente (`+crt-static`) para ejecutarse en cualquier **Windows x64** limpio **sin instalar Rust, Visual Studio ni Visual C++ Redistributable (`VCRUNTIME140.dll`)**.
+
+#### Opción A — Compilación portable local en Windows (para subir a GitHub Releases)
+
+**Requisitos en el equipo de compilación:**
+- Rust (`x86_64-pc-windows-msvc`).
+- Visual Studio 2022 / Build Tools con la carga *Desarrollo para el escritorio con C++* y *Windows 10/11 SDK* (o bien el target `x86_64-pc-windows-gnu` con MinGW-w64/WinLibs).
+
+**1. Inicializa el entorno de compilación y compila en modo estático (`+crt-static`):**
+
+Desde *x64 Native Tools Command Prompt* (o cargando `vcvars64.bat`):
+
+```bat
+call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+set RUSTFLAGS=-C target-feature=+crt-static
+cargo build --release --workspace --locked
+```
+
+> **Alternativa sin Visual Studio (target GNU):**
+> ```powershell
+> rustup target add x86_64-pc-windows-gnu
+> cargo build --release --workspace --locked --target x86_64-pc-windows-gnu
+> ```
+> *(Requiere `gcc.exe` y `windres.exe` de MinGW-w64/WinLibs en `PATH`.)*
+
+**2. Verifica que los binarios no dependan de DLLs externas (opcional):**
+
+```bat
+dumpbin /dependents target\release\shieldos.exe target\release\shieldos-service.exe target\release\shieldos-gui.exe
+```
+
+Deben aparecer únicamente DLLs estándar de Windows (`kernel32.dll`, `user32.dll`, `winhttp.dll`, `OPENGL32.dll`, etc.), sin `VCRUNTIME140.dll` ni `MSVCP140.dll`.
+
+**3. Empaqueta la estructura portable y genera `ShieldOS-Portable.zip`:**
+
+> **Importante:** `shieldos.exe`, `shieldos-gui.exe` y `shieldos-service.exe` deben convivir en la misma carpeta porque `shieldos gui` y `shieldos service` localizan a los otros ejecutables junto al binario actual.
+
+```powershell
+$dist = "dist\ShieldOS-Portable"
+New-Item -ItemType Directory -Force -Path $dist, "$dist\rules", "$dist\agent\rules", "$dist\portable_data\ShieldOS\vault" | Out-Null
+
+Copy-Item -Force target\release\shieldos.exe, target\release\shieldos-gui.exe, target\release\shieldos-service.exe $dist
+Copy-Item -Force rules\default_rules.json, rules\threat_intel.json "$dist\rules"
+Copy-Item -Force agent\brief.md "$dist\agent"
+Copy-Item -Force agent\rules\workflow.md "$dist\agent\rules"
+Copy-Item -Force README.md $dist
+
+# Lanzador GUI portable (mantiene caché, cuarentena e intel_keys.json dentro de portable_data\)
+@'
+@echo off
+setlocal
+set "LOCALAPPDATA=%~dp0portable_data"
+if not exist "%LOCALAPPDATA%\ShieldOS\vault" mkdir "%LOCALAPPDATA%\ShieldOS\vault"
+start "" "%~dp0shieldos-gui.exe"
+endlocal
+'@ | Set-Content -Encoding ASCII "$dist\ShieldOS-GUI.bat"
+
+# Lanzador CLI portable
+@'
+@echo off
+setlocal
+set "LOCALAPPDATA=%~dp0portable_data"
+if not exist "%LOCALAPPDATA%\ShieldOS\vault" mkdir "%LOCALAPPDATA%\ShieldOS\vault"
+set "PATH=%~dp0;%PATH%"
+if "%~1"=="" (
+    cmd /k
+) else (
+    "%~dp0shieldos.exe" %*
+    exit /b %ERRORLEVEL%
+)
+endlocal
+'@ | Set-Content -Encoding ASCII "$dist\ShieldOS-CLI.bat"
+
+Compress-Archive -Path "$dist\*" -DestinationPath "dist\ShieldOS-Portable.zip" -Force
+```
+
+Sube `dist\ShieldOS-Portable.zip` como asset en **GitHub → Releases → Draft a new release** (sin incluir `target/` ni `dist/` en los commits).
+
+#### Opción B — Compilación automática en GitHub Actions (`.github/workflows/release-portable.yml`)
+
+Para generar el `.zip` portable automáticamente desde GitHub al publicar un tag (`v*`) o ejecutarlo manualmente:
+
+```yaml
+name: Build Portable Windows Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build-portable:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit tests
+        run: cargo test --workspace --locked
+
+      - name: Build static release binaries
+        run: cargo build --release --workspace --locked
+
+      - name: Package ShieldOS-Portable
+        shell: pwsh
+        run: |
+          $dist = "dist/ShieldOS-Portable"
+          New-Item -ItemType Directory -Force -Path $dist, "$dist/rules", "$dist/agent/rules", "$dist/portable_data/ShieldOS/vault" | Out-Null
+          Copy-Item target/release/shieldos.exe, target/release/shieldos-gui.exe, target/release/shieldos-service.exe $dist
+          Copy-Item rules/default_rules.json, rules/threat_intel.json "$dist/rules"
+          Copy-Item agent/brief.md "$dist/agent"
+          Copy-Item agent/rules/workflow.md "$dist/agent/rules"
+          Copy-Item README.md $dist
+          Compress-Archive -Path "$dist/*" -DestinationPath "dist/ShieldOS-Portable.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShieldOS-Portable
+          path: dist/ShieldOS-Portable.zip
+
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: dist/ShieldOS-Portable.zip
+```
+
+#### Uso en la máquina destino (sin Rust)
+1. Descomprime `ShieldOS-Portable.zip` en cualquier carpeta o unidad USB.
+2. Ejecuta `ShieldOS-GUI.bat` o `ShieldOS-CLI.bat` para mantener toda la bóveda (`portable_data\ShieldOS\vault\`) dentro de la carpeta portable, o abre `shieldos-gui.exe` / `shieldos.exe` directamente para usar `%LOCALAPPDATA%\ShieldOS\vault`.
 
 ### Ejemplos rápidos de CLI (`shieldos.exe`)
 
